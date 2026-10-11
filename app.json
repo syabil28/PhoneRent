@@ -20,7 +20,7 @@
       "predictiveBackGestureEnabled": false,
       "permissions": [
         "FOREGROUND_SERVICE",
-        "FOREGROUND_SERVICE_DATA_SYNC"
+        "FOREGROUND_SERVICE_SPECIAL_USE"
       ]
     },
     "web": {
@@ -28,6 +28,7 @@
     },
     "plugins": [
       "expo-sqlite",
+      "./plugins/withNotifeeForegroundService",
       [
         "expo-audio",
         {

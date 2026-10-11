@@ -1,4 +1,4 @@
-import notifee, { AndroidImportance } from '@notifee/react-native';
+import notifee, { AndroidForegroundServiceType, AndroidImportance } from '@notifee/react-native';
 import { Platform } from 'react-native';
 
 const CHANNEL_ID = 'phonerent-background';
@@ -28,6 +28,8 @@ export async function startForegroundService(activeCount: number): Promise<void>
       android: {
         channelId: CHANNEL_ID,
         asForegroundService: true,
+        // Harus sama dengan tipe yang ditulis plugins/withNotifeeForegroundService.js ke manifest.
+        foregroundServiceTypes: [AndroidForegroundServiceType.FOREGROUND_SERVICE_TYPE_SPECIAL_USE],
         ongoing: true,
       },
     });

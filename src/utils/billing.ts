@@ -38,8 +38,12 @@ export function estimatedEndTime(
 
 /**
  * Device swap: nominal (plannedAmount) never changes. The customer's agreed price is fixed.
- * What changes is how much time remains: the nominal not yet "spent" at the old rate is
- * converted into remaining minutes at the new device's rate.
+ * What changes is how much time remains: the remaining minutes were bought at the current
+ * rate, so their value is converted into minutes at the new device's rate.
+ *
+ * The remaining value is derived from remaining minutes, not from plannedAmount minus
+ * elapsed × rateSnapshot: after an earlier swap, rateSnapshot no longer matches the rate
+ * the earlier minutes were played at, so that subtraction would misprice them.
  */
 export function swapDeviceMinutes(
   session: {
@@ -47,7 +51,6 @@ export function swapDeviceMinutes(
     accumulatedMinutes: number;
     currentPeriodStart: number | null;
     plannedMinutes: number | null;
-    plannedAmount: number | null;
     rateSnapshot: number;
   },
   newRate: number,
@@ -55,7 +58,7 @@ export function swapDeviceMinutes(
 ): number {
   const planned = session.plannedMinutes ?? 0;
   const elapsed = Math.min(sessionElapsedMinutes(session, now), planned);
-  const spent = costFromDuration(session.rateSnapshot, elapsed);
-  const remainingNominal = Math.max(0, (session.plannedAmount ?? 0) - spent);
-  return elapsed + durationFromNominal(newRate, remainingNominal);
+  if (newRate <= 0) return elapsed;
+  const remaining = planned - elapsed;
+  return elapsed + (remaining * session.rateSnapshot) / newRate;
 }

@@ -74,6 +74,20 @@ export async function updateUnit(id: number, input: UnitInput): Promise<void> {
 
 export async function deleteUnit(id: number): Promise<void> {
   const db = await getDb();
+  // Status unit tidak cukup: sesi dijeda dan booking membiarkan unit berstatus idle.
+  const open = await db.getFirstAsync<{ status: string }>(
+    "SELECT status FROM rental_sessions WHERE unit_id = ? AND status IN ('active', 'paused', 'booked') LIMIT 1",
+    id
+  );
+  if (open) {
+    const reason =
+      open.status === 'booked'
+        ? 'masih punya booking yang menunggu'
+        : open.status === 'paused'
+          ? 'masih punya sesi yang dijeda'
+          : 'sedang disewa';
+    throw new Error(`Perangkat ini ${reason}. Selesaikan atau batalkan dulu sebelum menghapus.`);
+  }
   await db.runAsync('DELETE FROM units WHERE id = ?', id);
   bumpDataVersion();
 }
