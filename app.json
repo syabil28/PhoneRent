@@ -2,7 +2,7 @@
   "expo": {
     "name": "PhoneRent",
     "slug": "riyadhsyabil",
-    "version": "1.0.0",
+    "version": "1.0.1",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "dark",
@@ -20,8 +20,10 @@
       "predictiveBackGestureEnabled": false,
       "permissions": [
         "FOREGROUND_SERVICE",
-        "FOREGROUND_SERVICE_SPECIAL_USE"
-      ]
+        "FOREGROUND_SERVICE_SPECIAL_USE",
+        "USE_EXACT_ALARM"
+      ],
+      "versionCode": 2
     },
     "web": {
       "favicon": "./assets/favicon.png"

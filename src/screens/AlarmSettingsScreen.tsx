@@ -93,7 +93,7 @@ export default function AlarmSettingsScreen() {
 
   async function handleTestAlarm() {
     await scheduleTestAlarm(settings);
-    Alert.alert('Tes terjadwal', 'Tutup atau minimalkan aplikasi. Notifikasi akan muncul dalam 5 detik.');
+    Alert.alert('Tes terjadwal', 'Tutup aplikasi atau kunci layar. Alarm akan berbunyi dalam 15 detik.');
   }
 
   if (loading) {
@@ -176,7 +176,7 @@ export default function AlarmSettingsScreen() {
         />
 
         <AppPressable style={styles.testButton} onPress={handleTestAlarm} disabled={saving}>
-          <Text style={styles.testButtonText}>Tes Notifikasi Latar Belakang (5 detik)</Text>
+          <Text style={styles.testButtonText}>Tes Alarm Latar Belakang (15 detik)</Text>
         </AppPressable>
 
         <AppPressable style={styles.testButton} onPress={() => Linking.openSettings()} disabled={saving}>
@@ -184,9 +184,9 @@ export default function AlarmSettingsScreen() {
         </AppPressable>
 
         <Text style={styles.hint}>
-          Selama ada sewa berjalan atau dijeda, notifikasi PhoneRent aktif menjaga alarm tetap dipantau di
-          latar belakang. Notifikasi Android dibuat tanpa bunyi supaya tidak mendahului alarm — semua suara
-          datang dari nada alarm yang dipilih di atas.
+          Saat aplikasi ditutup atau layar terkunci, alarm dibunyikan oleh sistem Android memakai volume
+          alarm HP. Ketuk Matikan pada notifikasi untuk menghentikannya. Nada dari HP hanya dipakai saat
+          aplikasi terbuka; di latar belakang diganti Sirene.
         </Text>
         <Text style={styles.hint}>
           Kalau alarm pernah tidak berbunyi, buka Pengaturan Aplikasi lalu izinkan aplikasi berjalan di latar

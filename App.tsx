@@ -7,7 +7,7 @@ import { setupNotifications, setupNotificationTapHandler } from './src/notificat
 export default function App() {
   useEffect(() => {
     setupNotifications();
-    setupNotificationTapHandler();
+    return setupNotificationTapHandler();
   }, []);
 
   return (

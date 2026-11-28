@@ -1,5 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
+import { AppState } from 'react-native';
+import { cancelSessionAlarm, syncSessionAlarms } from '../notifications/notifications';
 import { listActiveSessions, listPausedSessions } from '../db/sessions.repo';
 import { listUnits } from '../db/units.repo';
 import { subscribeDataVersion } from '../db/dataVersion';
@@ -34,6 +36,11 @@ export function useAlarms() {
   return useContext(AlarmContext);
 }
 
+// Di latar belakang, bunyi diserahkan ke notifikasi alarm sistem.
+function isAppVisible() {
+  return AppState.currentState !== 'background';
+}
+
 export function AlarmProvider({ children }: { children: ReactNode }) {
   const [ringingAlarms, setRingingAlarms] = useState<RingingAlarm[]>([]);
   const settingsRef = useRef<AlarmSettings>(DEFAULT_ALARM_SETTINGS);
@@ -60,15 +67,32 @@ export function AlarmProvider({ children }: { children: ReactNode }) {
     reloadSettings();
   }, [reloadSettings]);
 
-  const applyRinging = useCallback((next: RingingAlarm[]) => {
-    ringingRef.current = next;
-    setRingingAlarms(next);
-    if (next.length > 0) {
-      playAlarm(settingsRef.current);
-    } else {
-      stopAlarm();
-    }
+  // Ambil alih dari alarm sistem: bunyi notifikasinya dihentikan, diganti pemutar aplikasi.
+  const ringInApp = useCallback((alarms: RingingAlarm[]) => {
+    for (const alarm of alarms) cancelSessionAlarm(alarm.sessionId);
+    playAlarm(settingsRef.current);
   }, []);
+
+  const applyRinging = useCallback(
+    (next: RingingAlarm[]) => {
+      ringingRef.current = next;
+      setRingingAlarms(next);
+      if (next.length === 0) {
+        stopAlarm();
+      } else if (isAppVisible()) {
+        ringInApp(next);
+      }
+    },
+    [ringInApp]
+  );
+
+  // Alarm yang jatuh tempo saat aplikasi di latar belakang diambil alih begitu dibuka.
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state === 'active' && ringingRef.current.length > 0) ringInApp(ringingRef.current);
+    });
+    return () => sub.remove();
+  }, [ringInApp]);
 
   // Muat ulang cuplikan hanya ketika data berubah.
   useEffect(() => {
@@ -100,8 +124,15 @@ export function AlarmProvider({ children }: { children: ReactNode }) {
           if (!activeIds.has(id)) triggeredRef.current.delete(id);
         }
 
-        const stillRinging = ringingRef.current.filter((r) => activeIds.has(r.sessionId));
+        // Sewa yang durasinya ditambah berhenti berbunyi. Kalau tetap dianggap berbunyi,
+        // jadwal alarm barunya akan ikut dibatalkan oleh ringInApp.
+        const expiredIds = new Set(
+          active.filter((s) => remainingMinutes(s, Date.now()) <= 0).map((s) => s.id)
+        );
+        const stillRinging = ringingRef.current.filter((r) => expiredIds.has(r.sessionId));
         if (stillRinging.length !== ringingRef.current.length) applyRinging(stillRinging);
+
+        syncSessionAlarms(active, Object.fromEntries(units.map((u) => [u.id, u.name])));
       } catch (e) {
         console.warn('alarm snapshot refresh failed (non-fatal):', e);
       }
@@ -146,7 +177,7 @@ export function AlarmProvider({ children }: { children: ReactNode }) {
 
         if (next !== prev) {
           applyRinging(next);
-        } else if (next.length > 0) {
+        } else if (next.length > 0 && isAppVisible()) {
           // Jaga-jaga kalau sistem menghentikan pemutar di tengah jalan.
           ensureAlarmPlaying(settingsRef.current);
         }
@@ -156,6 +187,7 @@ export function AlarmProvider({ children }: { children: ReactNode }) {
 
   const dismissAlarm = useCallback(
     (sessionId: number) => {
+      cancelSessionAlarm(sessionId);
       applyRinging(ringingRef.current.filter((r) => r.sessionId !== sessionId));
     },
     [applyRinging]
