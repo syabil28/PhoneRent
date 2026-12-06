@@ -4,8 +4,6 @@ import { Alert, KeyboardAvoidingView, Platform, ScrollView, StyleSheet, Text, Vi
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { extendSession, getSession } from '../db/sessions.repo';
 import { getUnit } from '../db/units.repo';
-import { scheduleSessionAlarm } from '../notifications/notifications';
-import { getAlarmSettings } from '../settings/alarmSettings';
 import DualInputToggle from '../components/DualInputToggle';
 import { colors } from '../theme/colors';
 import type { RootStackParamList } from '../navigation/RootNavigator';
@@ -50,14 +48,9 @@ export default function ExtendSessionScreen({ route, navigation }: Props) {
     setSaving(true);
     try {
       await extendSession(session.id, minutes, amount);
-      const refreshed = await getSession(session.id);
-      if (refreshed && refreshed.status === 'active') {
-        const settings = await getAlarmSettings();
-        await scheduleSessionAlarm(refreshed, unit.name, settings);
-      }
       navigation.goBack();
     } catch (e) {
-      Alert.alert('Gagal menambah durasi', String(e));
+      Alert.alert('Gagal menambah durasi', String((e as Error).message ?? e));
     } finally {
       setSaving(false);
     }

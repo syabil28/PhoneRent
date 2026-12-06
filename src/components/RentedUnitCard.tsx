@@ -14,9 +14,11 @@ interface RentedUnitCardProps {
   onFinish: () => Promise<void>;
   onExtend: () => void;
   onSwap: () => void;
+  onRename: () => void;
+  groupSize: number;
 }
 
-function RentedUnitCard({ unit, session, onPause, onFinish, onExtend, onSwap }: RentedUnitCardProps) {
+function RentedUnitCard({ unit, session, onPause, onFinish, onExtend, onSwap, onRename, groupSize }: RentedUnitCardProps) {
   const [busy, setBusy] = useState(false);
   const endTime = estimatedEndTime(session, Date.now());
 
@@ -47,7 +49,10 @@ function RentedUnitCard({ unit, session, onPause, onFinish, onExtend, onSwap }: 
           <Text style={styles.category}>{unit.category}</Text>
         </View>
       </View>
-      <Text style={styles.unitInfo}>{unit.name}</Text>
+      <Text style={styles.unitInfo}>
+        {unit.name}
+        {groupSize > 1 ? ` · sewa ${groupSize} perangkat` : ''}
+      </Text>
 
       <View style={styles.bottomRow}>
         <Text style={styles.endLabel}>Estimasi selesai {formatTimeOfDay(endTime)}</Text>
@@ -65,9 +70,14 @@ function RentedUnitCard({ unit, session, onPause, onFinish, onExtend, onSwap }: 
           <Text style={styles.actionText}>Selesaikan</Text>
         </AppPressable>
       </View>
-      <AppPressable style={styles.swapLink} onPress={onSwap} disabled={busy}>
-        <Text style={styles.swapLinkText}>Ganti Perangkat</Text>
-      </AppPressable>
+      <View style={styles.linkRow}>
+        <AppPressable style={styles.swapLink} onPress={onRename} disabled={busy}>
+          <Text style={styles.swapLinkText}>Ubah Nama</Text>
+        </AppPressable>
+        <AppPressable style={styles.swapLink} onPress={onSwap} disabled={busy}>
+          <Text style={styles.swapLinkText}>Ganti Perangkat</Text>
+        </AppPressable>
+      </View>
     </View>
   );
 }
@@ -89,6 +99,8 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   customerName: {
+    flex: 1,
+    marginRight: 8,
     fontSize: 18,
     fontWeight: '700',
     color: colors.text,
@@ -166,8 +178,12 @@ const styles = StyleSheet.create({
     fontSize: 14,
     fontWeight: '700',
   },
-  swapLink: {
+  linkRow: {
+    flexDirection: 'row',
     marginTop: 10,
+  },
+  swapLink: {
+    flex: 1,
     alignItems: 'center',
     justifyContent: 'center',
     minHeight: 44,

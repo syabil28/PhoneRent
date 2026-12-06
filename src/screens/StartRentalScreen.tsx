@@ -3,16 +3,8 @@ import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { Alert, KeyboardAvoidingView, Platform, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { getUnit } from '../db/units.repo';
-import {
-  bookUnit,
-  getActiveSessionForUnit,
-  getBookedSessionForUnit,
-  getSession,
-  startSession,
-} from '../db/sessions.repo';
+import { createRentals, getActiveSessionForUnit, getBookedSessionForUnit } from '../db/sessions.repo';
 import DualInputToggle from '../components/DualInputToggle';
-import { scheduleSessionAlarm } from '../notifications/notifications';
-import { getAlarmSettings } from '../settings/alarmSettings';
 import { colors } from '../theme/colors';
 import type { RootStackParamList } from '../navigation/RootNavigator';
 import type { InputMode, Unit } from '../types/models';
@@ -54,43 +46,7 @@ export default function StartRentalScreen({ route, navigation }: Props) {
     return null;
   }
 
-  async function handleStart() {
-    if (!unit) return;
-    const error = validate();
-    if (error) {
-      setSubmitted(true);
-      setNameTouched(true);
-      if (!customerName.trim()) nameInput.current?.focus();
-      Alert.alert('Data belum lengkap', error);
-      return;
-    }
-    setSaving(true);
-    try {
-      const sessionId = await startSession({
-        unitId: unit.id,
-        customerName: customerName.trim(),
-        notes: null,
-        inputMode: mode,
-        plannedMinutes: minutes,
-        plannedAmount: amount,
-        rateSnapshot: unit.hourlyRate,
-      });
-
-      const session = await getSession(sessionId);
-      if (session) {
-        const alarmSettings = await getAlarmSettings();
-        await scheduleSessionAlarm(session, unit.name, alarmSettings);
-      }
-
-      navigation.navigate('Home');
-    } catch (e) {
-      Alert.alert('Gagal memulai sewa', String((e as Error).message ?? e));
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  async function handleBook() {
+  async function save(kind: 'start' | 'book') {
     if (!unit) return;
     const error = validate();
     if (error) {
@@ -103,18 +59,23 @@ export default function StartRentalScreen({ route, navigation }: Props) {
     setSaving(true);
     try {
       // Booking: uang sewa dibayar sekarang, jam baru jalan saat ditekan "Mulai" di beranda.
-      await bookUnit({
-        unitId: unit.id,
-        customerName: customerName.trim(),
-        notes: null,
-        inputMode: mode,
-        plannedMinutes: minutes,
-        plannedAmount: amount,
-        rateSnapshot: unit.hourlyRate,
-      });
+      await createRentals(
+        [
+          {
+            unitId: unit.id,
+            customerName: customerName.trim(),
+            notes: null,
+            inputMode: mode,
+            plannedMinutes: minutes,
+            plannedAmount: amount,
+            rateSnapshot: unit.hourlyRate,
+          },
+        ],
+        kind
+      );
       navigation.navigate('Home');
     } catch (e) {
-      Alert.alert('Gagal membuat booking', String((e as Error).message ?? e));
+      Alert.alert(kind === 'start' ? 'Gagal memulai sewa' : 'Gagal membuat booking', String((e as Error).message ?? e));
     } finally {
       setSaving(false);
     }
@@ -190,14 +151,14 @@ export default function StartRentalScreen({ route, navigation }: Props) {
           </View>
 
           {!rentedBy && !bookedBy ? (
-            <AppPressable style={styles.startButton} onPress={handleStart} disabled={saving}>
+            <AppPressable style={styles.startButton} onPress={() => save('start')} disabled={saving}>
               <Text style={styles.startButtonText}>{saving ? 'Menyimpan...' : 'Mulai Sewa'}</Text>
             </AppPressable>
           ) : null}
 
           {!bookedBy ? (
             <>
-              <AppPressable style={styles.bookButton} onPress={handleBook} disabled={saving}>
+              <AppPressable style={styles.bookButton} onPress={() => save('book')} disabled={saving}>
                 <Text style={styles.bookButtonText}>Simpan booking</Text>
               </AppPressable>
               <Text style={styles.bookHint}>Pembayaran dicatat sekarang. Timer dimulai dari beranda.</Text>

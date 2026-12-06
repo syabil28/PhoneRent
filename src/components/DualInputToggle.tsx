@@ -9,6 +9,8 @@ import AppPressable from './AppPressable';
 interface DualInputToggleProps {
   hourlyRate: number;
   onChange: (mode: InputMode, minutes: number, amount: number) => void;
+  /** Sembunyikan hasil hitungan kalau tarifnya berbeda antar perangkat. */
+  showDerived?: boolean;
 }
 
 function digits2(text: string) {
@@ -19,7 +21,7 @@ function pad2(n: number) {
   return String(n).padStart(2, '0');
 }
 
-export default function DualInputToggle({ hourlyRate, onChange }: DualInputToggleProps) {
+export default function DualInputToggle({ hourlyRate, onChange, showDerived = true }: DualInputToggleProps) {
   const [mode, setMode] = useState<InputMode>('duration');
   const [h, setH] = useState('00');
   const [m, setM] = useState('00');
@@ -125,7 +127,7 @@ export default function DualInputToggle({ hourlyRate, onChange }: DualInputToggl
             />
           </View>
           <Text style={styles.inputHint}>Jam : menit : detik</Text>
-          <Text style={styles.derived}>Total {formatRupiah(amount)}</Text>
+          {showDerived ? <Text style={styles.derived}>Total {formatRupiah(amount)}</Text> : null}
         </View>
       ) : (
         <View>
@@ -137,7 +139,7 @@ export default function DualInputToggle({ hourlyRate, onChange }: DualInputToggl
             onChangeText={handleAmountChange}
             accessibilityLabel="Nominal sewa dalam rupiah"
           />
-          <Text style={styles.derived}>Durasi {formatDuration(minutes)}</Text>
+          {showDerived ? <Text style={styles.derived}>Durasi {formatDuration(minutes)}</Text> : null}
         </View>
       )}
     </View>

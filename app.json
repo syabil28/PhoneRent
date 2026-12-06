@@ -2,7 +2,7 @@
   "expo": {
     "name": "PhoneRent",
     "slug": "riyadhsyabil",
-    "version": "1.0.1",
+    "version": "1.1.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "dark",
@@ -18,35 +18,18 @@
         "monochromeImage": "./assets/android-icon-monochrome.png"
       },
       "predictiveBackGestureEnabled": false,
-      "permissions": [
-        "FOREGROUND_SERVICE",
-        "FOREGROUND_SERVICE_SPECIAL_USE",
-        "USE_EXACT_ALARM"
-      ],
-      "versionCode": 2
+      "versionCode": 3,
+      "blockedPermissions": [
+        "android.permission.SYSTEM_ALERT_WINDOW",
+        "android.permission.READ_EXTERNAL_STORAGE",
+        "android.permission.WRITE_EXTERNAL_STORAGE"
+      ]
     },
     "web": {
       "favicon": "./assets/favicon.png"
     },
     "plugins": [
-      "expo-sqlite",
-      "./plugins/withNotifeeForegroundService",
-      [
-        "expo-audio",
-        {
-          "enableBackgroundPlayback": true
-        }
-      ],
-      [
-        "expo-notifications",
-        {
-          "sounds": [
-            "./assets/sounds/beep.wav",
-            "./assets/sounds/bell.wav",
-            "./assets/sounds/siren.wav"
-          ]
-        }
-      ]
+      "expo-sqlite"
     ],
     "extra": {
       "eas": {

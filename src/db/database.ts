@@ -22,6 +22,25 @@ async function ensureColumn(
   }
 }
 
+let transactionQueue: Promise<unknown> = Promise.resolve();
+
+/**
+ * Menjalankan beberapa penulisan sebagai satu kesatuan: gagal satu, batal semua. Diantrekan
+ * karena SQLite tidak mengizinkan transaksi bertumpuk pada satu koneksi.
+ */
+export function runTransaction<T>(task: (db: SQLite.SQLiteDatabase) => Promise<T>): Promise<T> {
+  const run = transactionQueue.then(async () => {
+    const db = await getDb();
+    let result!: T;
+    await db.withTransactionAsync(async () => {
+      result = await task(db);
+    });
+    return result;
+  });
+  transactionQueue = run.catch(() => {});
+  return run;
+}
+
 export function getDb(): Promise<SQLite.SQLiteDatabase> {
   if (!dbPromise) {
     dbPromise = initDb().catch((e) => {
@@ -90,18 +109,27 @@ async function initDb(): Promise<SQLite.SQLiteDatabase> {
     'accumulated_minutes REAL NOT NULL DEFAULT 0'
   );
 
-  const row = await db.getFirstAsync<{ count: number }>('SELECT COUNT(*) as count FROM units');
-  if (!row || row.count === 0) {
-    for (const unit of DEFAULT_UNITS) {
-      await db.runAsync(
-        'INSERT INTO units (name, category, hourly_rate, status, created_at) VALUES (?, ?, ?, ?, ?)',
-        unit.name,
-        unit.category,
-        unit.hourlyRate,
-        'idle',
-        Date.now()
-      );
+  // Sewa yang dibuat sekaligus untuk beberapa perangkat berbagi satu group_id.
+  await ensureColumn(db, 'rental_sessions', 'group_id', 'group_id INTEGER');
+
+  // Perangkat contoh hanya diisi sekali. Tanpa penanda ini, daftar yang sengaja
+  // dikosongkan pengguna akan terisi lagi setiap aplikasi dibuka.
+  const version = await db.getFirstAsync<{ user_version: number }>('PRAGMA user_version');
+  if (!version || version.user_version < 1) {
+    const row = await db.getFirstAsync<{ count: number }>('SELECT COUNT(*) as count FROM units');
+    if (!row || row.count === 0) {
+      for (const unit of DEFAULT_UNITS) {
+        await db.runAsync(
+          'INSERT INTO units (name, category, hourly_rate, status, created_at) VALUES (?, ?, ?, ?, ?)',
+          unit.name,
+          unit.category,
+          unit.hourlyRate,
+          'idle',
+          Date.now()
+        );
+      }
     }
+    await db.execAsync('PRAGMA user_version = 1');
   }
 
   return db;

@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { useFocusEffect } from '@react-navigation/native';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { Alert, FlatList, StyleSheet, Text, View } from 'react-native';
@@ -18,6 +18,8 @@ import type { RootStackParamList } from '../navigation/RootNavigator';
 import type { Extension, RentalSession, Unit } from '../types/models';
 import AppPressable from '../components/AppPressable';
 import ScreenState from '../components/ScreenState';
+import RenameModal from '../components/RenameModal';
+import { subscribeDataVersion } from '../db/dataVersion';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'History'>;
 
@@ -33,6 +35,7 @@ export default function HistoryScreen({}: Props) {
   const [unitsById, setUnitsById] = useState<Record<number, Unit>>({});
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(false);
+  const [renaming, setRenaming] = useState<RentalSession | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -62,17 +65,27 @@ export default function HistoryScreen({}: Props) {
     }, [load])
   );
 
+  useEffect(() => subscribeDataVersion(() => load()), [load]);
+
+  async function remove(task: () => Promise<void>) {
+    try {
+      await task();
+    } catch (e) {
+      Alert.alert('Gagal menghapus riwayat', String((e as Error).message ?? e));
+    }
+  }
+
   function handleDeleteOne(session: RentalSession) {
     Alert.alert('Hapus riwayat ini?', 'Transaksi ini akan dihapus permanen.', [
       { text: 'Batal', style: 'cancel' },
-      { text: 'Hapus', style: 'destructive', onPress: async () => { await deleteSession(session.id); await load(); } },
+      { text: 'Hapus', style: 'destructive', onPress: () => remove(() => deleteSession(session.id)) },
     ]);
   }
 
   function handleDeleteAll() {
     Alert.alert('Hapus semua riwayat?', 'Semua transaksi selesai akan dihapus permanen.', [
       { text: 'Batal', style: 'cancel' },
-      { text: 'Hapus Semua', style: 'destructive', onPress: async () => { await deleteAllCompletedSessions(); await load(); } },
+      { text: 'Hapus Semua', style: 'destructive', onPress: () => remove(deleteAllCompletedSessions) },
     ]);
   }
 
@@ -154,13 +167,19 @@ export default function HistoryScreen({}: Props) {
               <Text style={styles.detail}>Mulai: {formatDateTime(item.startTime)}</Text>
               <Text style={styles.detail}>Selesai: {item.endTime ? formatDateTime(item.endTime) : '-'}</Text>
               {wasPaused && <Text style={styles.pausedNote}>Sempat dijeda</Text>}
-              <AppPressable style={styles.deleteButton} onPress={() => handleDeleteOne(item)} accessibilityLabel={`Hapus riwayat ${item.customerName}`}>
-                <Text style={styles.deleteButtonText}>Hapus</Text>
-              </AppPressable>
+              <View style={styles.rowActions}>
+                <AppPressable style={styles.deleteButton} onPress={() => setRenaming(item)} accessibilityLabel={`Ubah nama ${item.customerName}`}>
+                  <Text style={styles.renameText}>Ubah Nama</Text>
+                </AppPressable>
+                <AppPressable style={styles.deleteButton} onPress={() => handleDeleteOne(item)} accessibilityLabel={`Hapus riwayat ${item.customerName}`}>
+                  <Text style={styles.deleteButtonText}>Hapus</Text>
+                </AppPressable>
+              </View>
             </View>
           );
         }}
       />
+      <RenameModal session={renaming} onClose={() => setRenaming(null)} />
     </SafeAreaView>
   );
 }
@@ -261,8 +280,16 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     marginTop: 4,
   },
+  rowActions: {
+    flexDirection: 'row',
+    justifyContent: 'flex-end',
+  },
+  renameText: {
+    color: colors.primary,
+    fontWeight: '600',
+    fontSize: 13,
+  },
   deleteButton: {
-    alignSelf: 'flex-end',
     paddingHorizontal: 10,
     minHeight: 44,
     justifyContent: 'center',

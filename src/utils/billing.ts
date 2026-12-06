@@ -36,6 +36,34 @@ export function estimatedEndTime(
   return now + remainingMinutes(session, now) * 60000;
 }
 
+/** Durasi dan harga satu perangkat menurut cara input yang dipilih. */
+export function quoteRental(
+  hourlyRate: number,
+  mode: 'duration' | 'nominal',
+  minutes: number,
+  amount: number
+): { minutes: number; amount: number } {
+  return mode === 'duration'
+    ? { minutes, amount: costFromDuration(hourlyRate, minutes) }
+    : { minutes: durationFromNominal(hourlyRate, amount), amount };
+}
+
+/**
+ * Waktu jatuh tempo sewa yang sedang berjalan. Dihitung dari data tersimpan saja, jadi
+ * hasilnya selalu sama persis untuk sesi yang sama.
+ */
+export function deadlineOf(session: {
+  status: string;
+  accumulatedMinutes: number;
+  currentPeriodStart: number | null;
+  plannedMinutes: number | null;
+}): number | null {
+  if (session.status !== 'active' || session.currentPeriodStart == null || session.plannedMinutes == null) {
+    return null;
+  }
+  return Math.round(session.currentPeriodStart + (session.plannedMinutes - session.accumulatedMinutes) * 60000);
+}
+
 /**
  * Device swap: nominal (plannedAmount) never changes. The customer's agreed price is fixed.
  * What changes is how much time remains: the remaining minutes were bought at the current

@@ -34,12 +34,6 @@ export async function getUnit(id: number): Promise<Unit | null> {
   return row ? mapRow(row) : null;
 }
 
-export async function setUnitStatus(id: number, status: UnitStatus): Promise<void> {
-  const db = await getDb();
-  await db.runAsync('UPDATE units SET status = ? WHERE id = ?', status, id);
-  bumpDataVersion();
-}
-
 export interface UnitInput {
   name: string;
   category: UnitCategory;

@@ -27,6 +27,8 @@ export interface RentalSession {
   endTime: number | null;
   totalCost: number | null;
   status: SessionStatus;
+  /** Sama untuk sewa yang dibuat sekaligus bagi beberapa perangkat. */
+  groupId: number | null;
 }
 
 export interface Extension {

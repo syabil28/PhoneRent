@@ -1,7 +1,5 @@
 import { registerRootComponent } from 'expo';
 
-import './src/background/foregroundService';
-import './src/notifications/backgroundEvents';
 import App from './App';
 
 // registerRootComponent calls AppRegistry.registerComponent('main', () => App);

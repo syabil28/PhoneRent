@@ -18,8 +18,7 @@ import RentedUnitCard from '../components/RentedUnitCard';
 import AppPressable from '../components/AppPressable';
 import ScreenState from '../components/ScreenState';
 import { useAlarms } from '../context/AlarmContext';
-import { cancelSessionAlarm, scheduleSessionAlarm } from '../notifications/notifications';
-import { getAlarmSettings } from '../settings/alarmSettings';
+import RenameModal from '../components/RenameModal';
 import { subscribeDataVersion } from '../db/dataVersion';
 import { remainingMinutes } from '../utils/billing';
 import { formatDuration, formatRupiah } from '../utils/format';
@@ -44,6 +43,7 @@ export default function HomeScreen({ navigation }: Props) {
   const [pausedSessions, setPausedSessions] = useState<RentalSession[]>([]);
   const [bookedSessions, setBookedSessions] = useState<RentalSession[]>([]);
   const [busyId, setBusyId] = useState<number | null>(null);
+  const [renaming, setRenaming] = useState<RentalSession | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(false);
   const { ringingAlarms, dismissAlarm } = useAlarms();
@@ -78,11 +78,10 @@ export default function HomeScreen({ navigation }: Props) {
   // ketika ada perubahan data, jadi hasil aksi juga langsung tampil.
   useEffect(() => subscribeDataVersion(load), [load]);
 
+  // Jadwal alarm tidak diurus di sini: AlarmProvider menyamakannya setiap data berubah.
   async function handlePause(session: RentalSession) {
     try {
       await pauseSession(session.id);
-      await cancelSessionAlarm(session.id);
-      dismissAlarm(session.id);
     } catch (e) {
       Alert.alert('Gagal menjeda sewa', String((e as Error).message ?? e));
     }
@@ -90,23 +89,23 @@ export default function HomeScreen({ navigation }: Props) {
 
   async function handleFinish(session: RentalSession) {
     try {
-      await completeSession(session.id, session.unitId);
-      await cancelSessionAlarm(session.id);
-      dismissAlarm(session.id);
+      await completeSession(session.id);
     } catch (e) {
-      Alert.alert('Gagal menyelesaikan sewa', String(e));
+      Alert.alert('Gagal menyelesaikan sewa', String((e as Error).message ?? e));
     }
   }
 
-  async function handleActivateBooking(session: RentalSession, unit: Unit | null) {
+  function confirmFinishPaused(session: RentalSession) {
+    Alert.alert('Selesaikan sewa?', `Sewa ${session.customerName} yang dijeda akan ditutup.`, [
+      { text: 'Batal', style: 'cancel' },
+      { text: 'Selesaikan', style: 'destructive', onPress: () => handleFinish(session) },
+    ]);
+  }
+
+  async function handleActivateBooking(session: RentalSession) {
     setBusyId(session.id);
     try {
       await activateBooking(session.id);
-      if (unit) {
-        const settings = await getAlarmSettings();
-        const refreshed = { ...session, status: 'active' as const, currentPeriodStart: Date.now() };
-        await scheduleSessionAlarm(refreshed, unit.name, settings);
-      }
     } catch (e) {
       Alert.alert('Gagal memulai booking', String((e as Error).message ?? e));
     } finally {
@@ -138,15 +137,10 @@ export default function HomeScreen({ navigation }: Props) {
     );
   }
 
-  async function handleResume(session: RentalSession, unit: Unit | null) {
+  async function handleResume(session: RentalSession) {
     setBusyId(session.id);
     try {
       await resumeSession(session.id);
-      if (unit) {
-        const settings = await getAlarmSettings();
-        const refreshed = { ...session, status: 'active' as const, currentPeriodStart: Date.now() };
-        await scheduleSessionAlarm(refreshed, unit.name, settings);
-      }
     } catch (e) {
       Alert.alert('Tidak bisa melanjutkan', String((e as Error).message ?? e));
     } finally {
@@ -169,7 +163,16 @@ export default function HomeScreen({ navigation }: Props) {
     return counts;
   }, [units, bookedSessions]);
 
-  const idleCount = useMemo(() => units.filter((unit) => unit.status === 'idle').length, [units]);
+  const idleCount = Object.values(availableCountByCategory).reduce((sum, n) => sum + n, 0);
+
+  // Jumlah sewa yang masih terbuka dalam tiap grup sewa banyak perangkat.
+  const groupSizes = useMemo(() => {
+    const sizes: Record<number, number> = {};
+    for (const s of [...activeSessions, ...pausedSessions, ...bookedSessions]) {
+      if (s.groupId != null) sizes[s.groupId] = (sizes[s.groupId] ?? 0) + 1;
+    }
+    return sizes;
+  }, [activeSessions, pausedSessions, bookedSessions]);
 
   const rows: Row[] = useMemo(() => {
     const unitsById: Record<number, Unit> = Object.fromEntries(units.map((u) => [u.id, u]));
@@ -239,6 +242,12 @@ export default function HomeScreen({ navigation }: Props) {
         </View>
       ) : null}
 
+      {!loading && !loadError ? (
+        <AppPressable style={styles.multiButton} onPress={() => navigation.navigate('MultiRental')}>
+          <Text style={styles.multiButtonText}>+ Sewa banyak perangkat</Text>
+        </AppPressable>
+      ) : null}
+
       {ringingAlarms.length > 0 && (
         <View style={styles.alarmBanner}>
           {ringingAlarms.map((a) => (
@@ -289,6 +298,8 @@ export default function HomeScreen({ navigation }: Props) {
                 onFinish={() => handleFinish(item.session)}
                 onExtend={() => navigation.navigate('ExtendSession', { sessionId: item.session.id })}
                 onSwap={() => navigation.navigate('SwapDevice', { sessionId: item.session.id })}
+                onRename={() => setRenaming(item.session)}
+                groupSize={item.session.groupId != null ? (groupSizes[item.session.groupId] ?? 1) : 1}
               />
             );
           }
@@ -323,19 +334,27 @@ export default function HomeScreen({ navigation }: Props) {
                   </AppPressable>
                   <AppPressable
                     style={styles.resumeButton}
-                    onPress={() => handleResume(item.session, item.unit)}
+                    onPress={() => handleResume(item.session)}
                     disabled={busy}
                   >
                     <Text style={styles.actionText}>Lanjutkan</Text>
                   </AppPressable>
                 </View>
-                <AppPressable
-                  style={styles.swapLink}
-                  onPress={() => navigation.navigate('SwapDevice', { sessionId: item.session.id })}
-                  disabled={busy}
-                >
-                  <Text style={styles.swapLinkText}>Ganti Perangkat</Text>
-                </AppPressable>
+                <View style={styles.linkRow}>
+                  <AppPressable style={styles.swapLink} onPress={() => setRenaming(item.session)} disabled={busy}>
+                    <Text style={styles.swapLinkText}>Ubah Nama</Text>
+                  </AppPressable>
+                  <AppPressable
+                    style={styles.swapLink}
+                    onPress={() => navigation.navigate('SwapDevice', { sessionId: item.session.id })}
+                    disabled={busy}
+                  >
+                    <Text style={styles.swapLinkText}>Ganti Perangkat</Text>
+                  </AppPressable>
+                  <AppPressable style={styles.swapLink} onPress={() => confirmFinishPaused(item.session)} disabled={busy}>
+                    <Text style={styles.swapLinkText}>Selesaikan</Text>
+                  </AppPressable>
+                </View>
               </View>
             );
           }
@@ -361,7 +380,7 @@ export default function HomeScreen({ navigation }: Props) {
                 <View style={styles.actions}>
                   <AppPressable
                     style={styles.resumeButton}
-                    onPress={() => handleActivateBooking(item.session, item.unit)}
+                    onPress={() => handleActivateBooking(item.session)}
                     disabled={busy}
                   >
                     <Text style={styles.actionText}>Mulai</Text>
@@ -374,12 +393,19 @@ export default function HomeScreen({ navigation }: Props) {
                     <Text style={styles.actionText}>Batalkan</Text>
                   </AppPressable>
                 </View>
+                <View style={styles.linkRow}>
+                  <AppPressable style={styles.swapLink} onPress={() => setRenaming(item.session)} disabled={busy}>
+                    <Text style={styles.swapLinkText}>Ubah Nama</Text>
+                  </AppPressable>
+                </View>
               </View>
             );
           }
           return <Text style={styles.emptyText}>{item.text}</Text>;
         }}
       />
+
+      <RenameModal session={renaming} onClose={() => setRenaming(null)} />
 
       <View style={styles.bottomNav}>
         <AppPressable style={styles.navButton} onPress={() => navigation.navigate('Finance')}>
@@ -596,8 +622,28 @@ const styles = StyleSheet.create({
     fontSize: 15,
     fontWeight: '700',
   },
-  swapLink: {
+  linkRow: {
+    flexDirection: 'row',
     marginTop: 10,
+  },
+  multiButton: {
+    width: '90%',
+    maxWidth: 688,
+    alignSelf: 'center',
+    minHeight: 48,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: colors.primary,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 8,
+  },
+  multiButtonText: {
+    color: colors.primary,
+    fontWeight: '700',
+  },
+  swapLink: {
+    flex: 1,
     alignItems: 'center',
     justifyContent: 'center',
     minHeight: 44,
