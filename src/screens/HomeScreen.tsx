@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { useFocusEffect } from '@react-navigation/native';
-import type { NativeStackScreenProps } from '@react-navigation/native-stack';
+import { useFocusEffect, useNavigation } from '@react-navigation/native';
+import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { Alert, FlatList, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { listUnits } from '../db/units.repo';
@@ -15,10 +15,12 @@ import {
   resumeSession,
 } from '../db/sessions.repo';
 import RentedUnitCard from '../components/RentedUnitCard';
+import SessionActionSheet from '../components/SessionActionSheet';
+import RenameModal from '../components/RenameModal';
 import AppPressable from '../components/AppPressable';
 import ScreenState from '../components/ScreenState';
+import { PlusIcon } from '../components/AppIcons';
 import { useAlarms } from '../context/AlarmContext';
-import RenameModal from '../components/RenameModal';
 import { subscribeDataVersion } from '../db/dataVersion';
 import { remainingMinutes } from '../utils/billing';
 import { formatDuration, formatRupiah } from '../utils/format';
@@ -26,9 +28,7 @@ import { colors } from '../theme/colors';
 import type { RootStackParamList } from '../navigation/RootNavigator';
 import type { RentalSession, Unit, UnitCategory } from '../types/models';
 
-type Props = NativeStackScreenProps<RootStackParamList, 'Home'>;
-
-const CATEGORIES: UnitCategory[] = ['PS', 'HP', 'PC'];
+const FILTERS: ('Semua' | UnitCategory)[] = ['Semua', 'PS', 'HP', 'PC'];
 
 type Row =
   | { kind: 'header'; key: string; title: string }
@@ -37,12 +37,15 @@ type Row =
   | { kind: 'paused'; key: string; unit: Unit | null; session: RentalSession }
   | { kind: 'empty'; key: string; text: string };
 
-export default function HomeScreen({ navigation }: Props) {
+export default function HomeScreen() {
+  const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
   const [units, setUnits] = useState<Unit[]>([]);
   const [activeSessions, setActiveSessions] = useState<RentalSession[]>([]);
   const [pausedSessions, setPausedSessions] = useState<RentalSession[]>([]);
   const [bookedSessions, setBookedSessions] = useState<RentalSession[]>([]);
+  const [filter, setFilter] = useState<'Semua' | UnitCategory>('Semua');
   const [busyId, setBusyId] = useState<number | null>(null);
+  const [selectedSession, setSelectedSession] = useState<RentalSession | null>(null);
   const [renaming, setRenaming] = useState<RentalSession | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(false);
@@ -74,38 +77,68 @@ export default function HomeScreen({ navigation }: Props) {
     }, [load])
   );
 
-  // Dulu layar ini menembak database tiap 5 detik. Sekarang hanya memuat ulang
-  // ketika ada perubahan data, jadi hasil aksi juga langsung tampil.
   useEffect(() => subscribeDataVersion(load), [load]);
 
-  // Jadwal alarm tidak diurus di sini: AlarmProvider menyamakannya setiap data berubah.
+  const unitsById = useMemo(() => Object.fromEntries(units.map((u) => [u.id, u])), [units]);
+
+  const groupSizes = useMemo(() => {
+    const counts: Record<number, number> = {};
+    for (const s of [...activeSessions, ...bookedSessions, ...pausedSessions]) {
+      if (s.groupId != null) counts[s.groupId] = (counts[s.groupId] ?? 0) + 1;
+    }
+    return counts;
+  }, [activeSessions, bookedSessions, pausedSessions]);
+
+  const idleCount = useMemo(() => {
+    const bookedIds = new Set(bookedSessions.map((s) => s.unitId));
+    return units.filter((u) => u.status === 'idle' && !bookedIds.has(u.id)).length;
+  }, [units, bookedSessions]);
+
   async function handlePause(session: RentalSession) {
+    setBusyId(session.id);
     try {
       await pauseSession(session.id);
+      setSelectedSession(null);
     } catch (e) {
       Alert.alert('Gagal menjeda sewa', String((e as Error).message ?? e));
+    } finally {
+      setBusyId(null);
     }
   }
 
   async function handleFinish(session: RentalSession) {
+    setBusyId(session.id);
     try {
       await completeSession(session.id);
+      setSelectedSession(null);
     } catch (e) {
       Alert.alert('Gagal menyelesaikan sewa', String((e as Error).message ?? e));
+    } finally {
+      setBusyId(null);
     }
   }
 
-  function confirmFinishPaused(session: RentalSession) {
-    Alert.alert('Selesaikan sewa?', `Sewa ${session.customerName} yang dijeda akan ditutup.`, [
-      { text: 'Batal', style: 'cancel' },
-      { text: 'Selesaikan', style: 'destructive', onPress: () => handleFinish(session) },
-    ]);
+  function confirmFinish(session: RentalSession) {
+    const unit = unitsById[session.unitId];
+    Alert.alert(
+      'Selesaikan sewa?',
+      `Sesi ${unit ? unit.name : 'unit'} atas nama ${session.customerName} akan ditutup.`,
+      [
+        { text: 'Batal', style: 'cancel' },
+        {
+          text: 'Selesaikan',
+          style: 'destructive',
+          onPress: () => handleFinish(session),
+        },
+      ]
+    );
   }
 
   async function handleActivateBooking(session: RentalSession) {
     setBusyId(session.id);
     try {
       await activateBooking(session.id);
+      setSelectedSession(null);
     } catch (e) {
       Alert.alert('Gagal memulai booking', String((e as Error).message ?? e));
     } finally {
@@ -113,7 +146,8 @@ export default function HomeScreen({ navigation }: Props) {
     }
   }
 
-  function handleCancelBooking(session: RentalSession, unit: Unit | null) {
+  function confirmCancelBooking(session: RentalSession) {
+    const unit = unitsById[session.unitId];
     Alert.alert(
       'Batalkan booking?',
       `Booking ${session.customerName}${unit ? ` di ${unit.name}` : ''} akan dibatalkan dan unit kembali tersedia.`,
@@ -126,6 +160,7 @@ export default function HomeScreen({ navigation }: Props) {
             setBusyId(session.id);
             try {
               await cancelBooking(session.id);
+              setSelectedSession(null);
             } catch (e) {
               Alert.alert('Gagal membatalkan booking', String((e as Error).message ?? e));
             } finally {
@@ -141,6 +176,7 @@ export default function HomeScreen({ navigation }: Props) {
     setBusyId(session.id);
     try {
       await resumeSession(session.id);
+      setSelectedSession(null);
     } catch (e) {
       Alert.alert('Tidak bisa melanjutkan', String((e as Error).message ?? e));
     } finally {
@@ -148,55 +184,37 @@ export default function HomeScreen({ navigation }: Props) {
     }
   }
 
-  // Urutan dan ringkasan hanya dihitung ulang saat datanya benar-benar berubah,
-  // bukan tiap render (alarm berbunyi, tombol ditekan, dan seterusnya).
   const now = Date.now();
 
-  const availableCountByCategory = useMemo(() => {
-    const bookedUnitIds = new Set(bookedSessions.map((s) => s.unitId));
-    const counts: Record<string, number> = {};
-    for (const u of units) {
-      if (u.status === 'idle' && !bookedUnitIds.has(u.id)) {
-        counts[u.category] = (counts[u.category] ?? 0) + 1;
-      }
-    }
-    return counts;
-  }, [units, bookedSessions]);
-
-  const idleCount = Object.values(availableCountByCategory).reduce((sum, n) => sum + n, 0);
-
-  // Jumlah sewa yang masih terbuka dalam tiap grup sewa banyak perangkat.
-  const groupSizes = useMemo(() => {
-    const sizes: Record<number, number> = {};
-    for (const s of [...activeSessions, ...pausedSessions, ...bookedSessions]) {
-      if (s.groupId != null) sizes[s.groupId] = (sizes[s.groupId] ?? 0) + 1;
-    }
-    return sizes;
-  }, [activeSessions, pausedSessions, bookedSessions]);
-
   const rows: Row[] = useMemo(() => {
-    const unitsById: Record<number, Unit> = Object.fromEntries(units.map((u) => [u.id, u]));
-    const rented = [...activeSessions].sort(
-      (a, b) => remainingMinutes(a, now) - remainingMinutes(b, now)
-    );
+    const matchesFilter = (unitId: number) => {
+      if (filter === 'Semua') return true;
+      return unitsById[unitId]?.category === filter;
+    };
+
+    const rented = activeSessions
+      .filter((s) => matchesFilter(s.unitId))
+      .sort((a, b) => remainingMinutes(a, now) - remainingMinutes(b, now));
+    const booked = bookedSessions.filter((s) => matchesFilter(s.unitId));
+    const paused = pausedSessions.filter((s) => matchesFilter(s.unitId));
 
     const list: Row[] = [];
     if (rented.length > 0) {
-      list.push({ kind: 'header', key: 'h-rented', title: 'Berjalan' });
+      list.push({ kind: 'header', key: 'h-rented', title: `Sedang Berjalan (${rented.length})` });
       for (const session of rented) {
         const unit = unitsById[session.unitId];
         if (unit) list.push({ kind: 'rented', key: `r-${session.id}`, unit, session });
       }
     }
-    if (bookedSessions.length > 0) {
-      list.push({ kind: 'header', key: 'h-booked', title: 'Dipesan' });
-      for (const session of bookedSessions) {
+    if (booked.length > 0) {
+      list.push({ kind: 'header', key: 'h-booked', title: `Dipesan (${booked.length})` });
+      for (const session of booked) {
         list.push({ kind: 'booked', key: `b-${session.id}`, unit: unitsById[session.unitId] ?? null, session });
       }
     }
-    if (pausedSessions.length > 0) {
-      list.push({ kind: 'header', key: 'h-paused', title: 'Dijeda' });
-      for (const session of pausedSessions) {
+    if (paused.length > 0) {
+      list.push({ kind: 'header', key: 'h-paused', title: `Dijeda (${paused.length})` });
+      for (const session of paused) {
         list.push({ kind: 'paused', key: `p-${session.id}`, unit: unitsById[session.unitId] ?? null, session });
       }
     }
@@ -204,57 +222,48 @@ export default function HomeScreen({ navigation }: Props) {
       list.push({
         kind: 'empty',
         key: 'e-none',
-        text: 'Belum ada sewa aktif. Pilih kategori di atas untuk memulai.',
+        text:
+          filter === 'Semua'
+            ? 'Belum ada sewa aktif. Tekan "+ Mulai Sewa" di atas untuk memulai.'
+            : `Belum ada sewa aktif pada kategori ${filter}.`,
       });
     }
     return list;
-    // now sengaja tidak jadi dependency: urutan hanya perlu dihitung ulang saat data berubah.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [units, activeSessions, bookedSessions, pausedSessions]);
+  }, [unitsById, activeSessions, bookedSessions, pausedSessions, filter]);
+
+  const activeSheetUnit = selectedSession ? (unitsById[selectedSession.unitId] ?? null) : null;
+  const activeSheetGroupSize =
+    selectedSession?.groupId != null ? (groupSizes[selectedSession.groupId] ?? 1) : 1;
 
   return (
-    <SafeAreaView style={styles.container}>
+    <SafeAreaView style={styles.container} edges={['top', 'left', 'right']}>
       <View style={styles.headerRow}>
-        <View>
-          <Text style={styles.eyebrow}>Operasional rental</Text>
+        <View style={styles.headerCopy}>
           <Text style={styles.title}>PhoneRent</Text>
           {!loading && !loadError ? (
             <Text style={styles.summary}>
-              {activeSessions.length} berjalan, {idleCount} tersedia
+              {activeSessions.length} berjalan · {idleCount} unit kosong
             </Text>
           ) : null}
         </View>
-      </View>
-
-      {!loading && !loadError ? (
-        <View style={styles.categoryRow}>
-          {CATEGORIES.map((c) => (
-            <AppPressable
-              key={c}
-              style={styles.categoryButton}
-              onPress={() => navigation.navigate('CategoryUnits', { category: c })}
-              accessibilityLabel={`${c}, ${availableCountByCategory[c] ?? 0} perangkat tersedia`}
-            >
-              <Text style={styles.categoryButtonTitle}>{c}</Text>
-              <Text style={styles.categoryButtonCount}>{availableCountByCategory[c] ?? 0} tersedia</Text>
-            </AppPressable>
-          ))}
-        </View>
-      ) : null}
-
-      {!loading && !loadError ? (
-        <AppPressable style={styles.multiButton} onPress={() => navigation.navigate('MultiRental')}>
-          <Text style={styles.multiButtonText}>+ Sewa banyak perangkat</Text>
+        <AppPressable
+          style={styles.startCta}
+          onPress={() => navigation.navigate('StartRental', {})}
+          accessibilityLabel="Mulai sewa baru"
+        >
+          <PlusIcon color={colors.onPrimary} size={16} />
+          <Text style={styles.startCtaText}>Mulai Sewa</Text>
         </AppPressable>
-      ) : null}
+      </View>
 
       {ringingAlarms.length > 0 && (
         <View style={styles.alarmBanner}>
           {ringingAlarms.map((a) => (
             <View key={a.sessionId} style={styles.alarmRow}>
               <View style={styles.alarmInfo}>
-                <Text style={styles.alarmTitle}>Waktu habis</Text>
-                <Text style={styles.alarmText}>{a.unitName}, sewa {a.customerName}</Text>
+                <Text style={styles.alarmTitle}>WAKTU HABIS · {a.unitName}</Text>
+                <Text style={styles.alarmText}>Sewa {a.customerName} sudah selesai</Text>
               </View>
               <AppPressable
                 style={styles.alarmDismiss}
@@ -267,6 +276,20 @@ export default function HomeScreen({ navigation }: Props) {
           ))}
         </View>
       )}
+
+      {!loading && !loadError ? (
+        <View style={styles.filterRow}>
+          {FILTERS.map((cat) => (
+            <AppPressable
+              key={cat}
+              style={[styles.filterChip, filter === cat && styles.filterChipActive]}
+              onPress={() => setFilter(cat)}
+            >
+              <Text style={[styles.filterChipText, filter === cat && styles.filterChipTextActive]}>{cat}</Text>
+            </AppPressable>
+          ))}
+        </View>
+      ) : null}
 
       <FlatList
         data={loading || loadError ? [] : rows}
@@ -294,110 +317,66 @@ export default function HomeScreen({ navigation }: Props) {
               <RentedUnitCard
                 unit={item.unit}
                 session={item.session}
-                onPause={() => handlePause(item.session)}
                 onFinish={() => handleFinish(item.session)}
                 onExtend={() => navigation.navigate('ExtendSession', { sessionId: item.session.id })}
-                onSwap={() => navigation.navigate('SwapDevice', { sessionId: item.session.id })}
-                onRename={() => setRenaming(item.session)}
+                onOpenMenu={() => setSelectedSession(item.session)}
                 groupSize={item.session.groupId != null ? (groupSizes[item.session.groupId] ?? 1) : 1}
               />
-            );
-          }
-          if (item.kind === 'paused') {
-            const busy = busyId === item.session.id;
-            return (
-              <View style={styles.pausedCard}>
-                <View style={styles.pausedRow}>
-                  <View style={styles.cardCopy}>
-                    <Text style={styles.pausedCustomer}>{item.session.customerName}</Text>
-                    <Text style={styles.pausedUnitName}>
-                      {item.unit ? item.unit.name : 'Unit'}
-                      {item.unit ? ` (${item.unit.category})` : ''}
-                    </Text>
-                  </View>
-                  <View style={styles.pausedDurationCol}>
-                    <Text style={styles.pausedDuration}>
-                      {formatDuration(item.session.accumulatedMinutes)} terpakai
-                    </Text>
-                    <Text style={styles.pausedRemaining}>
-                      Sisa {formatDuration(Math.max(0, remainingMinutes(item.session, now)))}
-                    </Text>
-                  </View>
-                </View>
-                <View style={styles.actions}>
-                  <AppPressable
-                    style={styles.extendButtonSmall}
-                    onPress={() => navigation.navigate('ExtendSession', { sessionId: item.session.id })}
-                    disabled={busy}
-                  >
-                    <Text style={[styles.actionText, styles.extendTextSmall]}>+ Durasi</Text>
-                  </AppPressable>
-                  <AppPressable
-                    style={styles.resumeButton}
-                    onPress={() => handleResume(item.session)}
-                    disabled={busy}
-                  >
-                    <Text style={styles.actionText}>Lanjutkan</Text>
-                  </AppPressable>
-                </View>
-                <View style={styles.linkRow}>
-                  <AppPressable style={styles.swapLink} onPress={() => setRenaming(item.session)} disabled={busy}>
-                    <Text style={styles.swapLinkText}>Ubah Nama</Text>
-                  </AppPressable>
-                  <AppPressable
-                    style={styles.swapLink}
-                    onPress={() => navigation.navigate('SwapDevice', { sessionId: item.session.id })}
-                    disabled={busy}
-                  >
-                    <Text style={styles.swapLinkText}>Ganti Perangkat</Text>
-                  </AppPressable>
-                  <AppPressable style={styles.swapLink} onPress={() => confirmFinishPaused(item.session)} disabled={busy}>
-                    <Text style={styles.swapLinkText}>Selesaikan</Text>
-                  </AppPressable>
-                </View>
-              </View>
             );
           }
           if (item.kind === 'booked') {
             const busy = busyId === item.session.id;
             return (
-              <View style={styles.bookedCard}>
-                <View style={styles.pausedRow}>
-                  <View style={styles.cardCopy}>
-                    <Text style={styles.pausedCustomer}>{item.session.customerName}</Text>
-                    <Text style={styles.pausedUnitName}>
-                      {item.unit ? item.unit.name : 'Unit'}
-                      {item.unit ? ` (${item.unit.category})` : ''}
+              <View style={styles.waitingCard}>
+                <AppPressable style={styles.waitingCopy} onPress={() => setSelectedSession(item.session)} disabled={busy}>
+                  <View style={styles.waitingTitleRow}>
+                    <Text style={styles.waitingCustomer} numberOfLines={1}>
+                      {item.session.customerName}
                     </Text>
+                    <View style={styles.waitingBadge}>
+                      <Text style={styles.waitingBadgeText}>Dipesan</Text>
+                    </View>
                   </View>
-                  <View style={styles.pausedDurationCol}>
-                    <Text style={styles.bookedAmount}>{formatRupiah(item.session.plannedAmount ?? 0)}</Text>
-                    <Text style={styles.pausedRemaining}>
-                      {formatDuration(item.session.plannedMinutes ?? 0)} · lunas
+                  <Text style={styles.waitingMeta}>
+                    {item.unit ? item.unit.name : 'Unit'} · {formatDuration(item.session.plannedMinutes ?? 0)} ·{' '}
+                    {formatRupiah(item.session.plannedAmount ?? 0)}
+                  </Text>
+                </AppPressable>
+                <AppPressable
+                  style={styles.waitingActionBtn}
+                  onPress={() => handleActivateBooking(item.session)}
+                  disabled={busy}
+                >
+                  <Text style={styles.waitingActionText}>Mulai</Text>
+                </AppPressable>
+              </View>
+            );
+          }
+          if (item.kind === 'paused') {
+            const busy = busyId === item.session.id;
+            return (
+              <View style={styles.waitingCard}>
+                <AppPressable style={styles.waitingCopy} onPress={() => setSelectedSession(item.session)} disabled={busy}>
+                  <View style={styles.waitingTitleRow}>
+                    <Text style={styles.waitingCustomer} numberOfLines={1}>
+                      {item.session.customerName}
                     </Text>
+                    <View style={styles.waitingBadge}>
+                      <Text style={styles.waitingBadgeText}>Dijeda</Text>
+                    </View>
                   </View>
-                </View>
-                <View style={styles.actions}>
-                  <AppPressable
-                    style={styles.resumeButton}
-                    onPress={() => handleActivateBooking(item.session)}
-                    disabled={busy}
-                  >
-                    <Text style={styles.actionText}>Mulai</Text>
-                  </AppPressable>
-                  <AppPressable
-                    style={styles.finishButtonSmall}
-                    onPress={() => handleCancelBooking(item.session, item.unit)}
-                    disabled={busy}
-                  >
-                    <Text style={styles.actionText}>Batalkan</Text>
-                  </AppPressable>
-                </View>
-                <View style={styles.linkRow}>
-                  <AppPressable style={styles.swapLink} onPress={() => setRenaming(item.session)} disabled={busy}>
-                    <Text style={styles.swapLinkText}>Ubah Nama</Text>
-                  </AppPressable>
-                </View>
+                  <Text style={styles.waitingMeta}>
+                    {item.unit ? item.unit.name : 'Unit'} · Sisa{' '}
+                    {formatDuration(Math.max(0, remainingMinutes(item.session, now)))}
+                  </Text>
+                </AppPressable>
+                <AppPressable
+                  style={styles.waitingActionBtn}
+                  onPress={() => handleResume(item.session)}
+                  disabled={busy}
+                >
+                  <Text style={styles.waitingActionText}>Lanjut</Text>
+                </AppPressable>
               </View>
             );
           }
@@ -405,22 +384,39 @@ export default function HomeScreen({ navigation }: Props) {
         }}
       />
 
-      <RenameModal session={renaming} onClose={() => setRenaming(null)} />
+      <SessionActionSheet
+        visible={selectedSession != null}
+        session={selectedSession}
+        unit={activeSheetUnit}
+        groupSize={activeSheetGroupSize}
+        busy={selectedSession != null && busyId === selectedSession.id}
+        onClose={() => setSelectedSession(null)}
+        onExtend={() => {
+          if (!selectedSession) return;
+          const id = selectedSession.id;
+          setSelectedSession(null);
+          navigation.navigate('ExtendSession', { sessionId: id });
+        }}
+        onPause={() => selectedSession && handlePause(selectedSession)}
+        onResume={() => selectedSession && handleResume(selectedSession)}
+        onSwap={() => {
+          if (!selectedSession) return;
+          const id = selectedSession.id;
+          setSelectedSession(null);
+          navigation.navigate('SwapDevice', { sessionId: id });
+        }}
+        onRename={() => {
+          if (!selectedSession) return;
+          const target = selectedSession;
+          setSelectedSession(null);
+          setRenaming(target);
+        }}
+        onFinish={() => selectedSession && confirmFinish(selectedSession)}
+        onActivateBooking={() => selectedSession && handleActivateBooking(selectedSession)}
+        onCancelBooking={() => selectedSession && confirmCancelBooking(selectedSession)}
+      />
 
-      <View style={styles.bottomNav}>
-        <AppPressable style={styles.navButton} onPress={() => navigation.navigate('Finance')}>
-          <Text style={styles.navButtonText}>Keuangan</Text>
-        </AppPressable>
-        <AppPressable style={styles.navButton} onPress={() => navigation.navigate('AlarmSettings')}>
-          <Text style={styles.navButtonText}>Alarm</Text>
-        </AppPressable>
-        <AppPressable style={styles.navButton} onPress={() => navigation.navigate('UnitManagement')}>
-          <Text style={styles.navButtonText}>Unit</Text>
-        </AppPressable>
-        <AppPressable style={styles.navButton} onPress={() => navigation.navigate('History')}>
-          <Text style={styles.navButtonText}>Riwayat</Text>
-        </AppPressable>
-      </View>
+      <RenameModal session={renaming} onClose={() => setRenaming(null)} />
     </SafeAreaView>
   );
 }
@@ -434,229 +430,78 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    paddingHorizontal: 16,
-    paddingTop: 16,
-    paddingBottom: 16,
-    width: '100%',
-    maxWidth: 720,
-    alignSelf: 'center',
-  },
-  eyebrow: {
-    color: colors.primary,
-    fontSize: 12,
-    fontWeight: '700',
-  },
-  title: {
-    fontSize: 30,
-    fontWeight: '800',
-    color: colors.text,
-    letterSpacing: -0.6,
-  },
-  summary: {
-    color: colors.textDim,
-    fontSize: 14,
-    marginTop: 2,
-  },
-  categoryRow: {
-    flexDirection: 'row',
-    gap: 8,
-    paddingHorizontal: 16,
-    marginBottom: 12,
-    width: '100%',
-    maxWidth: 720,
-    alignSelf: 'center',
-  },
-  categoryButton: {
-    flex: 1,
-    backgroundColor: colors.surface,
-    borderWidth: 1,
-    borderColor: colors.border,
-    borderRadius: 14,
-    justifyContent: 'center',
-    minHeight: 76,
-    paddingVertical: 12,
-    alignItems: 'center',
-  },
-  categoryButtonTitle: {
-    fontSize: 18,
-    fontWeight: '800',
-    color: colors.text,
-  },
-  categoryButtonCount: {
-    fontSize: 13,
-    color: colors.textDim,
-    marginTop: 2,
-  },
-  bottomNav: {
-    flexDirection: 'row',
-    borderTopWidth: 1,
-    borderTopColor: colors.borderSubtle,
-    backgroundColor: colors.surface,
-    width: '100%',
-  },
-  navButton: {
-    flex: 1,
-    minHeight: 56,
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  navButtonText: {
-    fontSize: 13,
-    fontWeight: '700',
-    color: colors.text,
-  },
-  list: {
-    flex: 1,
-  },
-  listContent: {
-    paddingHorizontal: 16,
-    paddingBottom: 32,
-    width: '100%',
-    maxWidth: 720,
-    alignSelf: 'center',
-    flexGrow: 1,
-  },
-  sectionTitle: {
-    fontSize: 18,
-    fontWeight: '800',
-    color: colors.text,
-    marginBottom: 10,
-    marginTop: 18,
-  },
-  emptyText: {
-    color: colors.textDim,
-    fontSize: 15,
-    lineHeight: 22,
-    paddingVertical: 28,
-    textAlign: 'center',
-  },
-  pausedCard: {
-    backgroundColor: colors.warningBg,
-    borderRadius: 16,
-    padding: 16,
-    marginBottom: 12,
-    borderWidth: 1,
-    borderColor: colors.warning,
-  },
-  bookedCard: {
-    backgroundColor: colors.surface,
-    borderRadius: 16,
-    padding: 16,
-    marginBottom: 12,
-    borderWidth: 1,
-    borderColor: colors.primary,
-  },
-  bookedAmount: {
-    color: colors.primary,
-    fontWeight: '800',
-    fontSize: 15,
-  },
-  pausedRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
     gap: 12,
+    paddingHorizontal: 16,
+    paddingTop: 12,
+    paddingBottom: 12,
+    width: '100%',
+    maxWidth: 720,
+    alignSelf: 'center',
   },
-  cardCopy: {
+  headerCopy: {
     flex: 1,
     minWidth: 0,
   },
-  pausedCustomer: {
-    fontSize: 16,
-    fontWeight: '700',
+  title: {
+    fontSize: 26,
+    fontWeight: '800',
     color: colors.text,
+    letterSpacing: -0.5,
   },
-  pausedUnitName: {
-    color: colors.textDim,
-    marginTop: 2,
-  },
-  pausedDurationCol: {
-    alignItems: 'flex-end',
-  },
-  pausedDuration: {
-    color: colors.warning,
-    fontWeight: '700',
-    fontSize: 13,
-  },
-  pausedRemaining: {
+  summary: {
     color: colors.textDim,
     fontSize: 13,
     marginTop: 2,
   },
-  actions: {
+  startCta: {
     flexDirection: 'row',
-    gap: 10,
-    marginTop: 12,
-  },
-  extendButtonSmall: {
-    flex: 1,
-    backgroundColor: colors.surfaceAlt,
-    borderWidth: 1,
-    borderColor: colors.border,
-    borderRadius: 10,
-    paddingVertical: 14,
-    minHeight: 48,
     alignItems: 'center',
-  },
-  extendTextSmall: {
-    color: colors.text,
-  },
-  resumeButton: {
-    flex: 1,
+    gap: 6,
     backgroundColor: colors.primary,
-    borderRadius: 10,
-    paddingVertical: 14,
-    minHeight: 48,
-    alignItems: 'center',
-  },
-  finishButtonSmall: {
-    flex: 1,
-    backgroundColor: colors.danger,
-    borderRadius: 10,
-    paddingVertical: 14,
-    minHeight: 48,
-    alignItems: 'center',
-  },
-  actionText: {
-    color: colors.onPrimary,
-    fontSize: 15,
-    fontWeight: '700',
-  },
-  linkRow: {
-    flexDirection: 'row',
-    marginTop: 10,
-  },
-  multiButton: {
-    width: '90%',
-    maxWidth: 688,
-    alignSelf: 'center',
-    minHeight: 48,
+    paddingHorizontal: 14,
+    paddingVertical: 11,
     borderRadius: 12,
-    borderWidth: 1,
-    borderColor: colors.primary,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginBottom: 8,
-  },
-  multiButtonText: {
-    color: colors.primary,
-    fontWeight: '700',
-  },
-  swapLink: {
-    flex: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
     minHeight: 44,
   },
-  swapLinkText: {
-    color: colors.warning,
+  startCtaText: {
+    color: colors.onPrimary,
+    fontSize: 14,
+    fontWeight: '800',
+  },
+  filterRow: {
+    flexDirection: 'row',
+    gap: 8,
+    paddingHorizontal: 16,
+    marginBottom: 8,
+    width: '100%',
+    maxWidth: 720,
+    alignSelf: 'center',
+  },
+  filterChip: {
+    paddingHorizontal: 14,
+    paddingVertical: 7,
+    borderRadius: 99,
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.borderSubtle,
+  },
+  filterChipActive: {
+    backgroundColor: colors.text,
+    borderColor: colors.text,
+  },
+  filterChipText: {
     fontSize: 13,
-    fontWeight: '600',
+    fontWeight: '700',
+    color: colors.textDim,
+  },
+  filterChipTextActive: {
+    color: colors.onPrimary,
   },
   alarmBanner: {
-    marginBottom: 8,
-    width: '90%',
-    maxWidth: 688,
+    paddingHorizontal: 16,
+    marginBottom: 10,
+    width: '100%',
+    maxWidth: 720,
     alignSelf: 'center',
   },
   alarmRow: {
@@ -667,15 +512,16 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderRadius: 14,
     marginBottom: 6,
-    paddingLeft: 12,
+    paddingVertical: 10,
+    paddingHorizontal: 12,
+    gap: 10,
   },
   alarmInfo: {
     flex: 1,
-    paddingVertical: 12,
   },
   alarmTitle: {
     color: colors.danger,
-    fontSize: 14,
+    fontSize: 13,
     fontWeight: '800',
   },
   alarmText: {
@@ -684,15 +530,95 @@ const styles = StyleSheet.create({
     marginTop: 2,
   },
   alarmDismiss: {
-    paddingHorizontal: 14,
-    alignSelf: 'stretch',
-    justifyContent: 'center',
-    minHeight: 48,
-    borderLeftWidth: 1,
-    borderLeftColor: colors.borderSubtle,
+    backgroundColor: colors.danger,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 10,
   },
   alarmDismissText: {
-    color: colors.danger,
+    color: colors.onPrimary,
+    fontSize: 13,
+    fontWeight: '800',
+  },
+  list: {
+    flex: 1,
+  },
+  listContent: {
+    paddingHorizontal: 16,
+    paddingBottom: 24,
+    width: '100%',
+    maxWidth: 720,
+    alignSelf: 'center',
+    flexGrow: 1,
+  },
+  sectionTitle: {
+    fontSize: 13,
+    fontWeight: '800',
+    color: colors.textDim,
+    textTransform: 'uppercase',
+    letterSpacing: 0.6,
+    marginBottom: 10,
+    marginTop: 14,
+  },
+  emptyText: {
+    color: colors.textDim,
+    fontSize: 15,
+    lineHeight: 22,
+    paddingVertical: 36,
+    textAlign: 'center',
+  },
+  waitingCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    backgroundColor: colors.warningSurface,
+    borderRadius: 16,
+    padding: 14,
+    marginBottom: 10,
+    borderWidth: 1,
+    borderColor: colors.warning,
+  },
+  waitingCopy: {
+    flex: 1,
+    minWidth: 0,
+  },
+  waitingTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  waitingCustomer: {
+    fontSize: 15,
+    fontWeight: '800',
+    color: colors.text,
+  },
+  waitingBadge: {
+    backgroundColor: colors.warningBg,
+    borderRadius: 6,
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+  },
+  waitingBadgeText: {
+    fontSize: 12,
     fontWeight: '700',
+    color: colors.warning,
+  },
+  waitingMeta: {
+    fontSize: 13,
+    color: colors.textDim,
+    marginTop: 4,
+  },
+  waitingActionBtn: {
+    backgroundColor: colors.primary,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderRadius: 10,
+    minHeight: 40,
+    justifyContent: 'center',
+  },
+  waitingActionText: {
+    color: colors.onPrimary,
+    fontSize: 13,
+    fontWeight: '800',
   },
 });
