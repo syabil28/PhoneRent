@@ -1,19 +1,17 @@
-import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
-import { listActiveSessions, listPausedSessions } from '../db/sessions.repo';
+import { AppState } from 'react-native';
+import { getRingingIds, silenceAlarms, syncAlarms } from '../alarm/alarmScheduler';
+import { listActiveSessions } from '../db/sessions.repo';
 import { listUnits } from '../db/units.repo';
 import { subscribeDataVersion } from '../db/dataVersion';
-import { ensureAlarmPlaying, playAlarm, stopAlarm } from '../audio/alarmManager';
-import { DEFAULT_ALARM_SETTINGS, getAlarmSettings } from '../settings/alarmSettings';
-import type { AlarmSettings } from '../settings/alarmSettings';
-import { remainingMinutes } from '../utils/billing';
+import { getAlarmSettings } from '../settings/alarmSettings';
+import { deadlineOf } from '../utils/billing';
 import { subscribeTick } from '../utils/ticker';
-import { startForegroundService, stopForegroundService } from '../background/foregroundService';
 import type { RentalSession, Unit } from '../types/models';
 
 export interface RingingAlarm {
   sessionId: number;
-  unitId: number;
   unitName: string;
   customerName: string;
 }
@@ -21,149 +19,109 @@ export interface RingingAlarm {
 interface AlarmContextValue {
   ringingAlarms: RingingAlarm[];
   dismissAlarm: (sessionId: number) => void;
-  reloadSettings: () => void;
+  /** Menyamakan ulang jadwal alarm, misalnya setelah nada atau volume diganti. */
+  resync: () => void;
 }
 
 const AlarmContext = createContext<AlarmContextValue>({
   ringingAlarms: [],
   dismissAlarm: () => {},
-  reloadSettings: () => {},
+  resync: () => {},
 });
 
 export function useAlarms() {
   return useContext(AlarmContext);
 }
 
+function sameAlarms(a: RingingAlarm[], b: RingingAlarm[]) {
+  return (
+    a.length === b.length &&
+    a.every((x, i) => x.sessionId === b[i].sessionId && x.unitName === b[i].unitName && x.customerName === b[i].customerName)
+  );
+}
+
 export function AlarmProvider({ children }: { children: ReactNode }) {
   const [ringingAlarms, setRingingAlarms] = useState<RingingAlarm[]>([]);
-  const settingsRef = useRef<AlarmSettings>(DEFAULT_ALARM_SETTINGS);
-  // sessionId -> plannedMinutes saat alarm terakhir dibunyikan. Kalau durasi sesi
-  // bertambah (tambah durasi / ganti perangkat), alarm dipersenjatai ulang.
-  const triggeredRef = useRef<Map<number, number>>(new Map());
-  const ringingRef = useRef<RingingAlarm[]>([]);
-  // Cuplikan data terakhir. Diperbarui saat ada perubahan, bukan tiap detik,
-  // sehingga pengecekan waktu tiap detik tidak menyentuh database sama sekali.
+  // Cuplikan data terakhir, supaya pengecekan tiap detik tidak menyentuh database.
   const snapshotRef = useRef<{ active: RentalSession[]; unitsById: Record<number, Unit> }>({
     active: [],
     unitsById: {},
   });
+  // Jatuh tempo yang sudah pernah disamakan ulang, supaya tidak diulang tiap detik.
+  const resyncedRef = useRef<Set<string>>(new Set());
+  // Hasil pemuatan lama yang selesai belakangan tidak boleh menimpa yang lebih baru.
+  const requestRef = useRef(0);
 
-  const reloadSettings = useCallback(() => {
-    getAlarmSettings()
-      .then((s) => {
-        settingsRef.current = s;
-      })
-      .catch(() => {});
+  const updateBanner = useCallback(() => {
+    const ringing = new Set(getRingingIds());
+    const { active, unitsById } = snapshotRef.current;
+    const next = active
+      .filter((s) => ringing.has(s.id))
+      .map((s) => ({
+        sessionId: s.id,
+        unitName: unitsById[s.unitId]?.name ?? `Unit #${s.unitId}`,
+        customerName: s.customerName,
+      }));
+    setRingingAlarms((prev) => (sameAlarms(prev, next) ? prev : next));
   }, []);
 
-  useEffect(() => {
-    reloadSettings();
-  }, [reloadSettings]);
-
-  const applyRinging = useCallback((next: RingingAlarm[]) => {
-    ringingRef.current = next;
-    setRingingAlarms(next);
-    if (next.length > 0) {
-      playAlarm(settingsRef.current);
-    } else {
-      stopAlarm();
+  const resync = useCallback(async () => {
+    const request = ++requestRef.current;
+    try {
+      const [active, units, settings] = await Promise.all([listActiveSessions(), listUnits(), getAlarmSettings()]);
+      if (request !== requestRef.current) return;
+      const unitsById = Object.fromEntries(units.map((u) => [u.id, u]));
+      snapshotRef.current = { active, unitsById };
+      syncAlarms(active, unitsById, settings);
+      updateBanner();
+    } catch (e) {
+      console.warn('alarm resync failed (non-fatal):', e);
     }
-  }, []);
+  }, [updateBanner]);
 
-  // Muat ulang cuplikan hanya ketika data berubah.
   useEffect(() => {
-    let cancelled = false;
-
-    const refresh = async () => {
-      try {
-        const [active, paused, units] = await Promise.all([
-          listActiveSessions(),
-          listPausedSessions(),
-          listUnits(),
-        ]);
-        if (cancelled) return;
-
-        snapshotRef.current = {
-          active,
-          unitsById: Object.fromEntries(units.map((u) => [u.id, u])),
-        };
-
-        const ongoingCount = active.length + paused.length;
-        if (ongoingCount > 0) {
-          startForegroundService(ongoingCount);
-        } else {
-          stopForegroundService();
-        }
-
-        const activeIds = new Set(active.map((s) => s.id));
-        for (const id of triggeredRef.current.keys()) {
-          if (!activeIds.has(id)) triggeredRef.current.delete(id);
-        }
-
-        const stillRinging = ringingRef.current.filter((r) => activeIds.has(r.sessionId));
-        if (stillRinging.length !== ringingRef.current.length) applyRinging(stillRinging);
-      } catch (e) {
-        console.warn('alarm snapshot refresh failed (non-fatal):', e);
-      }
-    };
-
-    refresh();
-    const unsubscribe = subscribeDataVersion(refresh);
+    resync();
+    const unsubscribe = subscribeDataVersion(() => resync());
+    const appState = AppState.addEventListener('change', (state) => {
+      if (state === 'active') resync();
+    });
     return () => {
-      cancelled = true;
       unsubscribe();
+      appState.remove();
     };
-  }, [applyRinging]);
+  }, [resync]);
 
-  // Pengecekan waktu tiap detik, murni hitungan atas cuplikan di memori.
   useEffect(
     () =>
       subscribeTick((now) => {
-        const { active, unitsById } = snapshotRef.current;
-        const prev = ringingRef.current;
-        let next = prev;
-
-        for (const session of active) {
-          const planned = session.plannedMinutes ?? 0;
-          const triggeredFor = triggeredRef.current.get(session.id);
-          if (triggeredFor != null && triggeredFor >= planned) continue;
-          if (remainingMinutes(session, now) > 0) continue;
-
-          triggeredRef.current.set(session.id, planned);
-          if (!next.some((r) => r.sessionId === session.id)) {
-            const unit = unitsById[session.unitId];
-            next = [
-              ...next,
-              {
-                sessionId: session.id,
-                unitId: session.unitId,
-                unitName: unit ? unit.name : `Unit #${session.unitId}`,
-                customerName: session.customerName,
-              },
-            ];
+        let expired = false;
+        let missed = false;
+        for (const session of snapshotRef.current.active) {
+          const at = deadlineOf(session);
+          if (at == null || at > now) continue;
+          expired = true;
+          // Jaring pengaman: jatuh tempo yang belum terlihat disamakan ulang sekali.
+          const key = `${session.id}:${at}`;
+          if (now - at >= 2000 && !resyncedRef.current.has(key)) {
+            resyncedRef.current.add(key);
+            missed = true;
           }
         }
-
-        if (next !== prev) {
-          applyRinging(next);
-        } else if (next.length > 0) {
-          // Jaga-jaga kalau sistem menghentikan pemutar di tengah jalan.
-          ensureAlarmPlaying(settingsRef.current);
-        }
+        if (missed) resync();
+        else if (expired) updateBanner();
       }),
-    [applyRinging]
+    [resync, updateBanner]
   );
 
   const dismissAlarm = useCallback(
     (sessionId: number) => {
-      applyRinging(ringingRef.current.filter((r) => r.sessionId !== sessionId));
+      silenceAlarms([sessionId]);
+      updateBanner();
     },
-    [applyRinging]
+    [updateBanner]
   );
 
-  return (
-    <AlarmContext.Provider value={{ ringingAlarms, dismissAlarm, reloadSettings }}>
-      {children}
-    </AlarmContext.Provider>
-  );
+  const value = useMemo(() => ({ ringingAlarms, dismissAlarm, resync }), [ringingAlarms, dismissAlarm, resync]);
+
+  return <AlarmContext.Provider value={value}>{children}</AlarmContext.Provider>;
 }

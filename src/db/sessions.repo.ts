@@ -1,6 +1,7 @@
-import { getDb } from './database';
+import type { SQLiteDatabase } from 'expo-sqlite';
+import { getDb, runTransaction } from './database';
 import { bumpDataVersion } from './dataVersion';
-import { getUnit, setUnitStatus } from './units.repo';
+import { getUnit } from './units.repo';
 import { elapsedMinutes, swapDeviceMinutes } from '../utils/billing';
 import type { Extension, InputMode, RentalSession, SessionStatus } from '../types/models';
 
@@ -19,6 +20,7 @@ interface SessionRow {
   end_time: number | null;
   total_cost: number | null;
   status: string;
+  group_id: number | null;
 }
 
 function mapRow(row: SessionRow): RentalSession {
@@ -37,6 +39,7 @@ function mapRow(row: SessionRow): RentalSession {
     endTime: row.end_time,
     totalCost: row.total_cost,
     status: row.status as SessionStatus,
+    groupId: row.group_id,
   };
 }
 
@@ -50,83 +53,114 @@ export interface StartSessionInput {
   rateSnapshot: number;
 }
 
-export async function startSession(input: StartSessionInput): Promise<number> {
-  const occupied = await getOccupyingSessionForUnit(input.unitId);
-  if (occupied) {
-    throw new Error(
-      occupied.status === 'booked' ? 'Unit ini sudah dibooking penyewa lain.' : 'Unit ini sedang disewa penyewa lain.'
-    );
-  }
-
-  const db = await getDb();
-  const now = Date.now();
-  const result = await db.runAsync(
-    `INSERT INTO rental_sessions
-      (unit_id, customer_name, notes, input_mode, planned_minutes, planned_amount, rate_snapshot,
-       start_time, current_period_start, accumulated_minutes, end_time, total_cost, status)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, NULL, 'active')`,
-    input.unitId,
-    input.customerName,
-    input.notes,
-    input.inputMode,
-    input.plannedMinutes,
-    input.plannedAmount,
-    input.rateSnapshot,
-    now,
-    now
+// Status perangkat selalu diturunkan dari sesinya, supaya tidak bisa melenceng.
+async function refreshUnitStatus(db: SQLiteDatabase, unitId: number): Promise<void> {
+  await db.runAsync(
+    `UPDATE units SET status = CASE WHEN EXISTS
+       (SELECT 1 FROM rental_sessions WHERE unit_id = ? AND status = 'active')
+     THEN 'active' ELSE 'idle' END WHERE id = ?`,
+    unitId,
+    unitId
   );
-  await setUnitStatus(input.unitId, 'active');
-  bumpDataVersion();
-  return result.lastInsertRowId;
 }
 
 /**
- * Booking: bayar di muka, jam belum jalan sampai diaktifkan.
- * Boleh dilakukan di unit yang sedang disewa (antre setelah penyewa sekarang selesai),
- * jadi status unit tidak ikut berubah — unit baru terpakai saat booking diaktifkan.
+ * Membuat sewa (langsung jalan) atau booking (bayar di muka, jam belum jalan) untuk satu atau
+ * beberapa perangkat sekaligus. Semua berhasil atau tidak ada yang tersimpan.
+ * Booking boleh dibuat di perangkat yang sedang disewa, sebagai antrean giliran berikutnya.
  */
-export async function bookUnit(input: StartSessionInput): Promise<number> {
-  const existingBooking = await getBookedSessionForUnit(input.unitId);
-  if (existingBooking) {
-    throw new Error('Unit ini sudah punya booking yang menunggu.');
-  }
-
-  const db = await getDb();
-  const result = await db.runAsync(
-    `INSERT INTO rental_sessions
-      (unit_id, customer_name, notes, input_mode, planned_minutes, planned_amount, rate_snapshot,
-       start_time, current_period_start, accumulated_minutes, end_time, total_cost, status)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, 0, NULL, NULL, 'booked')`,
-    input.unitId,
-    input.customerName,
-    input.notes,
-    input.inputMode,
-    input.plannedMinutes,
-    input.plannedAmount,
-    input.rateSnapshot,
-    Date.now()
-  );
+export async function createRentals(inputs: StartSessionInput[], kind: 'start' | 'book'): Promise<number[]> {
+  if (inputs.length === 0) throw new Error('Pilih perangkat terlebih dahulu.');
+  const ids = await runTransaction(async (db) => {
+    const now = Date.now();
+    const created: number[] = [];
+    let groupId: number | null = null;
+    for (const input of inputs) {
+      const unit = await getUnit(input.unitId);
+      if (!unit) throw new Error('Perangkat tidak ditemukan.');
+      const blocking = await db.getFirstAsync<{ status: string }>(
+        kind === 'start'
+          ? "SELECT status FROM rental_sessions WHERE unit_id = ? AND status IN ('active', 'booked') LIMIT 1"
+          : "SELECT status FROM rental_sessions WHERE unit_id = ? AND status = 'booked' LIMIT 1",
+        input.unitId
+      );
+      if (blocking) {
+        throw new Error(
+          blocking.status === 'booked'
+            ? `${unit.name} sudah dibooking penyewa lain.`
+            : `${unit.name} sedang disewa penyewa lain.`
+        );
+      }
+      const result = await db.runAsync(
+        `INSERT INTO rental_sessions
+          (unit_id, customer_name, notes, input_mode, planned_minutes, planned_amount, rate_snapshot,
+           start_time, current_period_start, accumulated_minutes, end_time, total_cost, status)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, NULL, ?)`,
+        input.unitId,
+        input.customerName,
+        input.notes,
+        input.inputMode,
+        input.plannedMinutes,
+        input.plannedAmount,
+        input.rateSnapshot,
+        now,
+        kind === 'start' ? now : null,
+        kind === 'start' ? 'active' : 'booked'
+      );
+      const id = result.lastInsertRowId;
+      created.push(id);
+      if (inputs.length > 1) {
+        groupId ??= id;
+        await db.runAsync('UPDATE rental_sessions SET group_id = ? WHERE id = ?', groupId, id);
+      }
+      await refreshUnitStatus(db, input.unitId);
+    }
+    return created;
+  });
   bumpDataVersion();
-  return result.lastInsertRowId;
+  return ids;
+}
+
+/** Mengganti nama penyewa. Sewa banyak perangkat adalah satu penyewa, jadi ikut berubah semua. */
+export async function renameCustomer(sessionId: number, name: string): Promise<void> {
+  const trimmed = name.trim();
+  if (!trimmed) throw new Error('Nama penyewa tidak boleh kosong.');
+  await runTransaction(async (db) => {
+    const row = await db.getFirstAsync<{ group_id: number | null }>(
+      'SELECT group_id FROM rental_sessions WHERE id = ?',
+      sessionId
+    );
+    if (!row) throw new Error('Sesi tidak ditemukan.');
+    const where = row.group_id == null ? 'id = ?' : 'group_id = ?';
+    const key = row.group_id ?? sessionId;
+    await db.runAsync(`UPDATE rental_sessions SET customer_name = ? WHERE ${where}`, trimmed, key);
+    await db.runAsync(
+      `UPDATE extensions SET customer_name = ? WHERE session_id IN (SELECT id FROM rental_sessions WHERE ${where})`,
+      trimmed,
+      key
+    );
+  });
+  bumpDataVersion();
 }
 
 export async function activateBooking(id: number): Promise<void> {
-  const session = await getSession(id);
-  if (!session || session.status !== 'booked') throw new Error('Booking tidak ditemukan.');
+  await runTransaction(async (db) => {
+    const session = await getSession(id);
+    if (!session || session.status !== 'booked') throw new Error('Booking tidak ditemukan.');
 
-  const activeOnUnit = await getActiveSessionForUnit(session.unitId);
-  if (activeOnUnit) {
-    const unit = await getUnit(session.unitId);
-    throw new Error(`${unit ? unit.name : 'Unit ini'} masih dipakai penyewa sebelumnya.`);
-  }
+    const activeOnUnit = await getActiveSessionForUnit(session.unitId);
+    if (activeOnUnit) {
+      const unit = await getUnit(session.unitId);
+      throw new Error(`${unit ? unit.name : 'Unit ini'} masih dipakai penyewa sebelumnya.`);
+    }
 
-  const db = await getDb();
-  await db.runAsync(
-    "UPDATE rental_sessions SET current_period_start = ?, status = 'active' WHERE id = ?",
-    Date.now(),
-    id
-  );
-  await setUnitStatus(session.unitId, 'active');
+    await db.runAsync(
+      "UPDATE rental_sessions SET current_period_start = ?, status = 'active' WHERE id = ?",
+      Date.now(),
+      id
+    );
+    await refreshUnitStatus(db, session.unitId);
+  });
   bumpDataVersion();
 }
 
@@ -197,123 +231,129 @@ export async function getSession(id: number): Promise<RentalSession | null> {
 }
 
 export async function pauseSession(id: number): Promise<void> {
-  const db = await getDb();
-  const session = await getSession(id);
-  if (!session || session.status !== 'active' || session.currentPeriodStart == null) return;
+  await runTransaction(async (db) => {
+    const session = await getSession(id);
+    if (!session || session.status !== 'active' || session.currentPeriodStart == null) return;
 
-  const additional = elapsedMinutes(session.currentPeriodStart, Date.now());
-  await db.runAsync(
-    "UPDATE rental_sessions SET accumulated_minutes = ?, current_period_start = NULL, status = 'paused' WHERE id = ?",
-    session.accumulatedMinutes + additional,
-    id
-  );
-  await setUnitStatus(session.unitId, 'idle');
+    const additional = elapsedMinutes(session.currentPeriodStart, Date.now());
+    await db.runAsync(
+      "UPDATE rental_sessions SET accumulated_minutes = ?, current_period_start = NULL, status = 'paused' WHERE id = ?",
+      session.accumulatedMinutes + additional,
+      id
+    );
+    await refreshUnitStatus(db, session.unitId);
+  });
   bumpDataVersion();
 }
 
 export async function resumeSession(id: number): Promise<void> {
-  const session = await getSession(id);
-  if (!session) throw new Error('Sesi tidak ditemukan.');
+  await runTransaction(async (db) => {
+    const session = await getSession(id);
+    if (!session || session.status !== 'paused') throw new Error('Sesi yang dijeda tidak ditemukan.');
 
-  const occupied = await getOccupyingSessionForUnit(session.unitId);
-  if (occupied && occupied.id !== id) {
-    const unit = await getUnit(session.unitId);
-    throw new Error(`${unit ? unit.name : 'Unit ini'} sedang dipakai penyewa lain, tidak bisa dilanjutkan sekarang.`);
-  }
+    const occupied = await getOccupyingSessionForUnit(session.unitId);
+    if (occupied) {
+      const unit = await getUnit(session.unitId);
+      throw new Error(`${unit ? unit.name : 'Unit ini'} sedang dipakai penyewa lain, tidak bisa dilanjutkan sekarang.`);
+    }
 
-  const db = await getDb();
-  await db.runAsync(
-    "UPDATE rental_sessions SET current_period_start = ?, status = 'active' WHERE id = ?",
-    Date.now(),
-    id
-  );
-  await setUnitStatus(session.unitId, 'active');
+    await db.runAsync(
+      "UPDATE rental_sessions SET current_period_start = ?, status = 'active' WHERE id = ?",
+      Date.now(),
+      id
+    );
+    await refreshUnitStatus(db, session.unitId);
+  });
   bumpDataVersion();
 }
 
-export async function completeSession(id: number, unitId: number): Promise<number> {
-  const db = await getDb();
-  const session = await getSession(id);
-  if (!session) return 0;
+export async function completeSession(id: number): Promise<number> {
+  const total = await runTransaction(async (db) => {
+    const session = await getSession(id);
+    if (!session || (session.status !== 'active' && session.status !== 'paused')) return 0;
 
-  // Nominal sewa bersifat fix (disepakati di awal / lewat tambah durasi), bukan dihitung dari waktu aktual.
-  let finalMinutes = session.accumulatedMinutes;
-  if (session.status === 'active' && session.currentPeriodStart != null) {
-    finalMinutes += elapsedMinutes(session.currentPeriodStart, Date.now());
-  }
-  const totalCost = session.plannedAmount ?? 0;
+    // Nominal sewa bersifat fix (disepakati di awal / lewat tambah durasi), bukan dihitung dari waktu aktual.
+    let finalMinutes = session.accumulatedMinutes;
+    if (session.status === 'active' && session.currentPeriodStart != null) {
+      finalMinutes += elapsedMinutes(session.currentPeriodStart, Date.now());
+    }
+    const totalCost = session.plannedAmount ?? 0;
 
-  await db.runAsync(
-    "UPDATE rental_sessions SET accumulated_minutes = ?, current_period_start = NULL, end_time = ?, total_cost = ?, status = 'completed' WHERE id = ?",
-    finalMinutes,
-    Date.now(),
-    totalCost,
-    id
-  );
-
-  await setUnitStatus(unitId, 'idle');
+    await db.runAsync(
+      "UPDATE rental_sessions SET accumulated_minutes = ?, current_period_start = NULL, end_time = ?, total_cost = ?, status = 'completed' WHERE id = ?",
+      finalMinutes,
+      Date.now(),
+      totalCost,
+      id
+    );
+    await refreshUnitStatus(db, session.unitId);
+    return totalCost;
+  });
   bumpDataVersion();
-  return totalCost;
+  return total;
 }
 
 export async function swapDevice(id: number, newUnitId: number): Promise<number> {
-  const session = await getSession(id);
-  if (!session) throw new Error('Sesi tidak ditemukan.');
-  if (newUnitId === session.unitId) throw new Error('Unit tujuan sama dengan unit saat ini.');
+  const minutes = await runTransaction(async (db) => {
+    const session = await getSession(id);
+    if (!session || (session.status !== 'active' && session.status !== 'paused')) {
+      throw new Error('Sesi tidak ditemukan.');
+    }
+    if (newUnitId === session.unitId) throw new Error('Unit tujuan sama dengan unit saat ini.');
 
-  const occupiedTarget = await getOccupyingSessionForUnit(newUnitId);
-  if (occupiedTarget) {
-    const unit = await getUnit(newUnitId);
-    throw new Error(`${unit ? unit.name : 'Unit tujuan'} sedang dipakai penyewa lain.`);
-  }
+    const occupiedTarget = await getOccupyingSessionForUnit(newUnitId);
+    if (occupiedTarget) {
+      const unit = await getUnit(newUnitId);
+      throw new Error(`${unit ? unit.name : 'Unit tujuan'} sedang dipakai penyewa lain.`);
+    }
 
-  const newUnit = await getUnit(newUnitId);
-  if (!newUnit) throw new Error('Unit tujuan tidak ditemukan.');
+    const newUnit = await getUnit(newUnitId);
+    if (!newUnit) throw new Error('Unit tujuan tidak ditemukan.');
 
-  // Nominal (plannedAmount) is fixed and never changes on swap. Only how much time
-  // the not-yet-spent nominal buys at the new device's rate.
-  const newMinutes = swapDeviceMinutes(session, newUnit.hourlyRate, Date.now());
+    // Nominal (plannedAmount) is fixed and never changes on swap. Only how much time
+    // the not-yet-spent nominal buys at the new device's rate.
+    const newMinutes = swapDeviceMinutes(session, newUnit.hourlyRate, Date.now());
 
-  const db = await getDb();
-  await db.runAsync(
-    'UPDATE rental_sessions SET unit_id = ?, rate_snapshot = ?, planned_minutes = ? WHERE id = ?',
-    newUnitId,
-    newUnit.hourlyRate,
-    Math.round(newMinutes),
-    id
-  );
-
-  if (session.status === 'active') {
-    await setUnitStatus(session.unitId, 'idle');
-    await setUnitStatus(newUnitId, 'active');
-  }
-
+    await db.runAsync(
+      'UPDATE rental_sessions SET unit_id = ?, rate_snapshot = ?, planned_minutes = ? WHERE id = ?',
+      newUnitId,
+      newUnit.hourlyRate,
+      newMinutes,
+      id
+    );
+    await refreshUnitStatus(db, session.unitId);
+    await refreshUnitStatus(db, newUnitId);
+    return newMinutes;
+  });
   bumpDataVersion();
-  return newMinutes;
+  return minutes;
 }
 
 export async function extendSession(id: number, addMinutes: number, addAmount: number): Promise<void> {
-  const session = await getSession(id);
-  if (!session) throw new Error('Sesi tidak ditemukan.');
-
-  const db = await getDb();
-  await db.runAsync(
-    'UPDATE rental_sessions SET planned_minutes = planned_minutes + ?, planned_amount = planned_amount + ? WHERE id = ?',
-    Math.round(addMinutes),
-    Math.round(addAmount),
-    id
-  );
-  // Dicatat terpisah supaya tambahan durasi punya tanggal & nominal sendiri di riwayat/keuangan.
-  await db.runAsync(
-    `INSERT INTO extensions (session_id, unit_id, customer_name, added_minutes, added_amount, created_at)
-     VALUES (?, ?, ?, ?, ?, ?)`,
-    id,
-    session.unitId,
-    session.customerName,
-    Math.round(addMinutes),
-    Math.round(addAmount),
-    Date.now()
-  );
+  await runTransaction(async (db) => {
+    const session = await getSession(id);
+    if (!session || (session.status !== 'active' && session.status !== 'paused')) {
+      throw new Error('Sesi sudah tidak berjalan.');
+    }
+    // Menit tidak dibulatkan: tambahan di bawah satu menit akan hilang atau membengkak.
+    await db.runAsync(
+      'UPDATE rental_sessions SET planned_minutes = planned_minutes + ?, planned_amount = planned_amount + ? WHERE id = ?',
+      addMinutes,
+      Math.round(addAmount),
+      id
+    );
+    // Dicatat terpisah supaya tambahan durasi punya tanggal & nominal sendiri di riwayat/keuangan.
+    await db.runAsync(
+      `INSERT INTO extensions (session_id, unit_id, customer_name, added_minutes, added_amount, created_at)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+      id,
+      session.unitId,
+      session.customerName,
+      addMinutes,
+      Math.round(addAmount),
+      Date.now()
+    );
+  });
   bumpDataVersion();
 }
 
@@ -339,18 +379,20 @@ export async function countCompletedSessions(): Promise<number> {
 }
 
 export async function deleteSession(id: number): Promise<void> {
-  const db = await getDb();
-  await db.runAsync('DELETE FROM extensions WHERE session_id = ?', id);
-  await db.runAsync('DELETE FROM rental_sessions WHERE id = ?', id);
+  await runTransaction(async (db) => {
+    await db.runAsync('DELETE FROM extensions WHERE session_id = ?', id);
+    await db.runAsync('DELETE FROM rental_sessions WHERE id = ?', id);
+  });
   bumpDataVersion();
 }
 
 export async function deleteAllCompletedSessions(): Promise<void> {
-  const db = await getDb();
-  await db.runAsync(
-    "DELETE FROM extensions WHERE session_id IN (SELECT id FROM rental_sessions WHERE status = 'completed')"
-  );
-  await db.runAsync("DELETE FROM rental_sessions WHERE status = 'completed'");
+  await runTransaction(async (db) => {
+    await db.runAsync(
+      "DELETE FROM extensions WHERE session_id IN (SELECT id FROM rental_sessions WHERE status = 'completed')"
+    );
+    await db.runAsync("DELETE FROM rental_sessions WHERE status = 'completed'");
+  });
   bumpDataVersion();
 }
 

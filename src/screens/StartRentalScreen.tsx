@@ -1,208 +1,244 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useMemo, useRef, useState } from 'react';
+import { useFocusEffect } from '@react-navigation/native';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { Alert, KeyboardAvoidingView, Platform, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { getUnit } from '../db/units.repo';
-import {
-  bookUnit,
-  getActiveSessionForUnit,
-  getBookedSessionForUnit,
-  getSession,
-  startSession,
-} from '../db/sessions.repo';
+import { createRentals, listActiveSessions, listBookedSessions } from '../db/sessions.repo';
+import { listUnits } from '../db/units.repo';
 import DualInputToggle from '../components/DualInputToggle';
-import { scheduleSessionAlarm } from '../notifications/notifications';
-import { getAlarmSettings } from '../settings/alarmSettings';
-import { colors } from '../theme/colors';
-import type { RootStackParamList } from '../navigation/RootNavigator';
-import type { InputMode, Unit } from '../types/models';
 import AppPressable from '../components/AppPressable';
 import ScreenState from '../components/ScreenState';
+import { quoteRental } from '../utils/billing';
+import { formatDuration, formatRupiah } from '../utils/format';
+import { colors } from '../theme/colors';
+import type { RootStackParamList } from '../navigation/RootNavigator';
+import type { InputMode, Unit, UnitCategory } from '../types/models';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'StartRental'>;
 
+const FILTERS: ('Semua' | UnitCategory)[] = ['Semua', 'PS', 'HP', 'PC'];
+
 export default function StartRentalScreen({ route, navigation }: Props) {
-  const { unitId } = route.params;
-  const [unit, setUnit] = useState<Unit | null>(null);
+  const initialUnitId = route.params?.unitId;
+  const [units, setUnits] = useState<Unit[]>([]);
+  const [rentedIds, setRentedIds] = useState<Set<number>>(new Set());
+  const [selected, setSelected] = useState<number[]>(initialUnitId ? [initialUnitId] : []);
+  const [filter, setFilter] = useState<'Semua' | UnitCategory>('Semua');
   const [customerName, setCustomerName] = useState('');
   const [mode, setMode] = useState<InputMode>('duration');
-  const [minutes, setMinutes] = useState(0);
+  const [minutes, setMinutes] = useState(60);
   const [amount, setAmount] = useState(0);
   const [saving, setSaving] = useState(false);
+  const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(false);
-  const [nameTouched, setNameTouched] = useState(false);
-  const [submitted, setSubmitted] = useState(false);
-  const [rentedBy, setRentedBy] = useState<string | null>(null);
-  const [bookedBy, setBookedBy] = useState<string | null>(null);
   const nameInput = useRef<TextInput>(null);
 
-  useEffect(() => {
-    Promise.all([getUnit(unitId), getActiveSessionForUnit(unitId), getBookedSessionForUnit(unitId)])
-      .then(([value, active, booked]) => {
-        setUnit(value);
-        setRentedBy(active?.customerName ?? null);
-        setBookedBy(booked?.customerName ?? null);
-        setLoadError(!value);
-      })
-      .catch(() => setLoadError(true));
-  }, [unitId]);
+  const load = useCallback(async () => {
+    try {
+      const [all, active, booked] = await Promise.all([listUnits(), listActiveSessions(), listBookedSessions()]);
+      const bookedIds = new Set(booked.map((s) => s.unitId));
+      const available = all.filter((u) => !bookedIds.has(u.id));
+      setUnits(available);
+      setRentedIds(new Set(active.map((s) => s.unitId)));
+      setSelected((prev) => prev.filter((id) => available.some((u) => u.id === id)));
+      setLoadError(false);
+    } catch {
+      setLoadError(true);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
 
-  function validate(): string | null {
-    const trimmedName = customerName.trim();
-    if (!trimmedName) return 'Masukkan nama penyewa terlebih dahulu.';
-    if (minutes <= 0 || amount <= 0) return 'Masukkan durasi atau nominal sewa terlebih dahulu.';
-    return null;
+  useFocusEffect(
+    useCallback(() => {
+      load();
+    }, [load])
+  );
+
+  function toggleUnit(id: number) {
+    setSelected((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
   }
 
-  async function handleStart() {
-    if (!unit) return;
-    const error = validate();
+  const visibleUnits = useMemo(
+    () => (filter === 'Semua' ? units : units.filter((u) => u.category === filter)),
+    [units, filter]
+  );
+
+  const chosen = useMemo(() => units.filter((u) => selected.includes(u.id)), [units, selected]);
+  const quotes = useMemo(
+    () => chosen.map((unit) => ({ unit, ...quoteRental(unit.hourlyRate, mode, minutes, amount) })),
+    [chosen, mode, minutes, amount]
+  );
+  const total = useMemo(() => quotes.reduce((sum, q) => sum + q.amount, 0), [quotes]);
+  const hasRented = useMemo(() => chosen.some((u) => rentedIds.has(u.id)), [chosen, rentedIds]);
+
+  async function save(kind: 'start' | 'book') {
+    const trimmed = customerName.trim();
+    const error = !trimmed
+      ? 'Masukkan nama penyewa terlebih dahulu.'
+      : quotes.length === 0
+        ? 'Pilih minimal satu unit terlebih dahulu.'
+        : quotes.some((q) => q.minutes <= 0 || q.amount <= 0)
+          ? 'Masukkan durasi atau nominal sewa terlebih dahulu.'
+          : null;
+
     if (error) {
-      setSubmitted(true);
-      setNameTouched(true);
-      if (!customerName.trim()) nameInput.current?.focus();
+      if (!trimmed) nameInput.current?.focus();
       Alert.alert('Data belum lengkap', error);
       return;
     }
+
     setSaving(true);
     try {
-      const sessionId = await startSession({
-        unitId: unit.id,
-        customerName: customerName.trim(),
-        notes: null,
-        inputMode: mode,
-        plannedMinutes: minutes,
-        plannedAmount: amount,
-        rateSnapshot: unit.hourlyRate,
-      });
-
-      const session = await getSession(sessionId);
-      if (session) {
-        const alarmSettings = await getAlarmSettings();
-        await scheduleSessionAlarm(session, unit.name, alarmSettings);
-      }
-
-      navigation.navigate('Home');
+      await createRentals(
+        quotes.map((q) => ({
+          unitId: q.unit.id,
+          customerName: trimmed,
+          notes: null,
+          inputMode: mode,
+          plannedMinutes: q.minutes,
+          plannedAmount: q.amount,
+          rateSnapshot: q.unit.hourlyRate,
+        })),
+        kind
+      );
+      navigation.navigate('MainTabs', { screen: 'Beranda' });
     } catch (e) {
-      Alert.alert('Gagal memulai sewa', String((e as Error).message ?? e));
+      Alert.alert(kind === 'start' ? 'Gagal memulai sewa' : 'Gagal membuat booking', String((e as Error).message ?? e));
+      load();
     } finally {
       setSaving(false);
     }
   }
 
-  async function handleBook() {
-    if (!unit) return;
-    const error = validate();
-    if (error) {
-      setSubmitted(true);
-      setNameTouched(true);
-      if (!customerName.trim()) nameInput.current?.focus();
-      Alert.alert('Data belum lengkap', error);
-      return;
-    }
-    setSaving(true);
-    try {
-      // Booking: uang sewa dibayar sekarang, jam baru jalan saat ditekan "Mulai" di beranda.
-      await bookUnit({
-        unitId: unit.id,
-        customerName: customerName.trim(),
-        notes: null,
-        inputMode: mode,
-        plannedMinutes: minutes,
-        plannedAmount: amount,
-        rateSnapshot: unit.hourlyRate,
-      });
-      navigation.navigate('Home');
-    } catch (e) {
-      Alert.alert('Gagal membuat booking', String((e as Error).message ?? e));
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  if (loadError) {
+  if (loading || loadError) {
     return (
       <SafeAreaView style={styles.container} edges={['bottom', 'left', 'right']}>
-        <ScreenState
-          title="Perangkat tidak dapat dimuat"
-          message="Kembali ke daftar perangkat, lalu pilih unit lagi."
-          actionLabel="Kembali"
-          onAction={navigation.goBack}
-        />
+        {loading ? (
+          <ScreenState title="Memuat daftar unit" />
+        ) : (
+          <ScreenState title="Daftar unit tidak dapat dimuat" actionLabel="Coba lagi" onAction={load} />
+        )}
       </SafeAreaView>
     );
   }
-
-  if (!unit) {
-    return (
-      <SafeAreaView style={styles.container} edges={['bottom', 'left', 'right']}>
-        <ScreenState title="Memuat perangkat" />
-      </SafeAreaView>
-    );
-  }
-
-  const nameError = !customerName.trim() ? 'Masukkan nama pelanggan.' : null;
-  const rentalError = minutes <= 0 || amount <= 0 ? 'Isi durasi atau nominal sewa.' : null;
 
   return (
     <SafeAreaView style={styles.container} edges={['bottom', 'left', 'right']}>
       <KeyboardAvoidingView style={styles.container} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
         <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
-          <Text style={styles.title}>Sewa baru</Text>
-          <View style={styles.unitSummary}>
-            <Text style={styles.unitLabel}>Perangkat</Text>
-            <Text style={styles.subtitle}>{unit.name} ({unit.category})</Text>
-            {rentedBy ? (
-              <Text style={styles.unitBusyNote}>
-                Sedang disewa {rentedBy}. Hanya bisa dibooking untuk giliran berikutnya.
-              </Text>
-            ) : bookedBy ? (
-              <Text style={styles.unitBusyNote}>Sudah ada booking menunggu atas nama {bookedBy}.</Text>
-            ) : null}
-          </View>
-
-          <Text style={styles.label}>Nama pelanggan</Text>
+          <Text style={styles.label}>Nama penyewa</Text>
           <TextInput
             ref={nameInput}
-            style={[styles.input, nameTouched && nameError && styles.inputError]}
+            style={styles.input}
             value={customerName}
             onChangeText={setCustomerName}
-            onBlur={() => setNameTouched(true)}
-            placeholder="Masukkan nama pelanggan"
+            placeholder="Contoh: Raka"
             placeholderTextColor={colors.textDim}
-            accessibilityLabel="Nama pelanggan"
-            accessibilityState={{ disabled: saving }}
+            accessibilityLabel="Nama penyewa"
             editable={!saving}
+            maxLength={60}
             returnKeyType="done"
           />
-          {nameTouched && nameError ? <Text style={styles.errorText}>{nameError}</Text> : null}
 
-          <View style={styles.toggleWrap}>
+          <View style={[styles.unitHeaderRow, styles.section]}>
+            <Text style={styles.labelInline}>Pilih unit ({chosen.length} dipilih)</Text>
+            <View style={styles.filterRow}>
+              {FILTERS.map((cat) => (
+                <AppPressable
+                  key={cat}
+                  style={[styles.filterChip, filter === cat && styles.filterChipActive]}
+                  onPress={() => setFilter(cat)}
+                >
+                  <Text style={[styles.filterChipText, filter === cat && styles.filterChipTextActive]}>{cat}</Text>
+                </AppPressable>
+              ))}
+            </View>
+          </View>
+
+          {visibleUnits.length === 0 ? (
+            <Text style={styles.hint}>Tidak ada unit yang tersedia pada kategori ini.</Text>
+          ) : (
+            <View style={styles.grid}>
+              {visibleUnits.map((u) => {
+                const isSelected = selected.includes(u.id);
+                const isRented = rentedIds.has(u.id);
+                return (
+                  <AppPressable
+                    key={u.id}
+                    style={[styles.chip, isSelected && styles.chipActive]}
+                    onPress={() => toggleUnit(u.id)}
+                    disabled={saving}
+                    accessibilityRole="checkbox"
+                    accessibilityState={{ checked: isSelected }}
+                  >
+                    <View style={styles.chipTop}>
+                      <Text style={[styles.chipName, isSelected && styles.chipNameActive]} numberOfLines={1}>
+                        {isSelected ? '✓ ' : ''}
+                        {u.name}
+                      </Text>
+                      <Text style={[styles.chipStatus, isRented ? styles.chipStatusBusy : styles.chipStatusIdle]}>
+                        {isRented ? 'Dipakai' : 'Kosong'}
+                      </Text>
+                    </View>
+                    <Text style={styles.chipMeta}>
+                      {u.category} · {formatRupiah(u.hourlyRate)}/jam
+                    </Text>
+                  </AppPressable>
+                );
+              })}
+            </View>
+          )}
+
+          <View style={styles.section}>
             <DualInputToggle
-              hourlyRate={unit.hourlyRate}
+              hourlyRate={chosen[0]?.hourlyRate ?? 0}
+              showDerived={false}
               onChange={(m, mins, amt) => {
                 setMode(m);
                 setMinutes(mins);
                 setAmount(amt);
               }}
             />
-            {submitted && rentalError ? <Text style={styles.errorText}>{rentalError}</Text> : null}
+            {chosen.length > 1 ? (
+              <Text style={styles.hint}>
+                {mode === 'duration' ? 'Durasi berlaku untuk setiap unit.' : 'Nominal berlaku untuk setiap unit.'}
+              </Text>
+            ) : null}
           </View>
 
-          {!rentedBy && !bookedBy ? (
-            <AppPressable style={styles.startButton} onPress={handleStart} disabled={saving}>
-              <Text style={styles.startButtonText}>{saving ? 'Menyimpan...' : 'Mulai Sewa'}</Text>
-            </AppPressable>
+          {quotes.length > 0 ? (
+            <View style={[styles.summary, styles.section]}>
+              {quotes.map((q) => (
+                <View key={q.unit.id} style={styles.summaryRow}>
+                  <Text style={styles.summaryText}>
+                    {q.unit.name} · {formatDuration(q.minutes)}
+                  </Text>
+                  <Text style={styles.summaryText}>{formatRupiah(q.amount)}</Text>
+                </View>
+              ))}
+              <View style={styles.summaryTotalRow}>
+                <Text style={styles.totalLabel}>Total ({quotes.length} unit)</Text>
+                <Text style={styles.totalText}>{formatRupiah(total)}</Text>
+              </View>
+            </View>
           ) : null}
 
-          {!bookedBy ? (
-            <>
-              <AppPressable style={styles.bookButton} onPress={handleBook} disabled={saving}>
-                <Text style={styles.bookButtonText}>Simpan booking</Text>
-              </AppPressable>
-              <Text style={styles.bookHint}>Pembayaran dicatat sekarang. Timer dimulai dari beranda.</Text>
-            </>
-          ) : null}
+          {!hasRented ? (
+            <AppPressable style={styles.startButton} onPress={() => save('start')} disabled={saving}>
+              <Text style={styles.startButtonText}>{saving ? 'Menyimpan...' : 'Mulai Sewa Sekarang'}</Text>
+            </AppPressable>
+          ) : (
+            <View style={styles.busyNoteBox}>
+              <Text style={styles.busyNoteText}>
+                Ada unit yang sedang dipakai — pesanan hanya bisa disimpan sebagai Booking.
+              </Text>
+            </View>
+          )}
+
+          <AppPressable style={styles.bookButton} onPress={() => save('book')} disabled={saving}>
+            <Text style={styles.bookButtonText}>Simpan Booking (Bayar Sekarang, Mulai Nanti)</Text>
+          </AppPressable>
         </ScrollView>
       </KeyboardAvoidingView>
     </SafeAreaView>
@@ -210,107 +246,122 @@ export default function StartRentalScreen({ route, navigation }: Props) {
 }
 
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: colors.bg,
+  container: { flex: 1, backgroundColor: colors.bg },
+  content: { padding: 16, paddingBottom: 40, width: '100%', maxWidth: 640, alignSelf: 'center' },
+  section: { marginTop: 22 },
+  label: { fontSize: 14, fontWeight: '700', color: colors.textDim, marginBottom: 8 },
+  labelInline: { fontSize: 14, fontWeight: '700', color: colors.textDim },
+  unitHeaderRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 8,
+    marginBottom: 10,
   },
-  content: {
-    padding: 20,
-    paddingBottom: 40,
-    width: '100%',
-    maxWidth: 640,
-    alignSelf: 'center',
+  filterRow: {
+    flexDirection: 'row',
+    gap: 6,
   },
-  title: {
-    fontSize: 26,
-    fontWeight: '800',
-    color: colors.text,
-    letterSpacing: -0.4,
-    marginBottom: 16,
+  filterChip: {
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 8,
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.borderSubtle,
   },
-  unitSummary: {
-    backgroundColor: colors.surfaceAlt,
-    borderRadius: 14,
-    padding: 16,
-    marginBottom: 24,
+  filterChipActive: {
+    backgroundColor: colors.text,
+    borderColor: colors.text,
   },
-  unitLabel: {
+  filterChipText: {
+    fontSize: 12,
+    fontWeight: '700',
     color: colors.textDim,
-    fontSize: 13,
-    fontWeight: '700',
   },
-  subtitle: {
-    fontSize: 18,
-    color: colors.text,
-    fontWeight: '800',
-    marginTop: 3,
-  },
-  unitBusyNote: {
-    marginTop: 8,
-    color: colors.warning,
-    fontSize: 13,
-    fontWeight: '600',
-  },
-  label: {
-    fontSize: 15,
-    fontWeight: '700',
-    color: colors.text,
-    marginBottom: 8,
+  filterChipTextActive: {
+    color: colors.onPrimary,
   },
   input: {
     borderWidth: 1,
-    borderColor: colors.border,
-    borderRadius: 10,
-    minHeight: 52,
+    borderColor: colors.borderSubtle,
+    borderRadius: 12,
+    minHeight: 50,
     paddingHorizontal: 14,
     fontSize: 16,
     backgroundColor: colors.input,
     color: colors.text,
   },
-  inputError: {
-    borderColor: colors.danger,
+  grid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  chip: {
+    flexBasis: '47%',
+    flexGrow: 1,
+    minHeight: 62,
+    justifyContent: 'center',
+    padding: 12,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: colors.borderSubtle,
+    backgroundColor: colors.surface,
   },
-  errorText: {
-    color: colors.danger,
-    fontSize: 13,
-    lineHeight: 19,
-    marginTop: 6,
+  chipActive: { borderColor: colors.primary, backgroundColor: colors.primaryBg },
+  chipTop: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 6 },
+  chipName: { color: colors.text, fontSize: 15, fontWeight: '800', flex: 1 },
+  chipNameActive: { color: colors.primary },
+  chipStatus: { fontSize: 12, fontWeight: '700' },
+  chipStatusIdle: { color: colors.primary },
+  chipStatusBusy: { color: colors.active },
+  chipMeta: { color: colors.textDim, fontSize: 12, marginTop: 3 },
+  hint: { color: colors.textDim, fontSize: 13, marginTop: 8 },
+  summary: {
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.borderSubtle,
+    borderRadius: 14,
+    padding: 14,
   },
-  toggleWrap: {
-    marginTop: 24,
-    marginBottom: 28,
+  summaryRow: { flexDirection: 'row', justifyContent: 'space-between', gap: 12, paddingVertical: 3 },
+  summaryText: { color: colors.textDim, fontSize: 14 },
+  summaryTotalRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    borderTopWidth: 1,
+    borderTopColor: colors.borderSubtle,
+    marginTop: 8,
+    paddingTop: 10,
   },
+  totalLabel: { color: colors.text, fontSize: 14, fontWeight: '700' },
+  totalText: { color: colors.primary, fontSize: 18, fontWeight: '800' },
+  busyNoteBox: {
+    marginTop: 20,
+    backgroundColor: colors.warningBg,
+    borderWidth: 1,
+    borderColor: colors.warning,
+    borderRadius: 12,
+    padding: 12,
+  },
+  busyNoteText: { color: colors.warning, fontSize: 13, fontWeight: '600', textAlign: 'center' },
   startButton: {
+    marginTop: 20,
     backgroundColor: colors.primary,
     borderRadius: 12,
-    paddingVertical: 16,
     minHeight: 52,
     alignItems: 'center',
+    justifyContent: 'center',
   },
-  startButtonText: {
-    color: colors.onPrimary,
-    fontSize: 16,
-    fontWeight: '700',
-  },
+  startButtonText: { color: colors.onPrimary, fontSize: 16, fontWeight: '800' },
   bookButton: {
-    marginTop: 12,
+    marginTop: 10,
     borderWidth: 1,
-    borderColor: colors.primary,
+    borderColor: colors.warning,
+    backgroundColor: colors.warningSurface,
     borderRadius: 12,
-    paddingVertical: 16,
-    minHeight: 52,
+    minHeight: 48,
     alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 12,
   },
-  bookButtonText: {
-    color: colors.primary,
-    fontSize: 15,
-    fontWeight: '700',
-  },
-  bookHint: {
-    color: colors.textDim,
-    fontSize: 13,
-    lineHeight: 19,
-    marginTop: 8,
-    textAlign: 'center',
-  },
+  bookButtonText: { color: colors.warning, fontSize: 14, fontWeight: '700', textAlign: 'center' },
 });
