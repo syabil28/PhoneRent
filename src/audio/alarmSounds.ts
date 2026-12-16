@@ -1,26 +1,13 @@
-import type { AlarmSettings, AlarmSoundId } from '../settings/alarmSettings';
+import type { AlarmSoundId } from '../settings/alarmSettings';
 
 export interface AlarmSoundOption {
-  id: AlarmSoundId;
+  id: Exclude<AlarmSoundId, 'custom'>;
   label: string;
-  file: number;
-  fileName: string;
 }
 
+// Berkas suaranya ada di modules/phonerent-alarm/android/src/main/res/raw.
 export const ALARM_SOUNDS: AlarmSoundOption[] = [
-  { id: 'beep', label: 'Beep', file: require('../../assets/sounds/beep.wav'), fileName: 'beep.wav' },
-  { id: 'bell', label: 'Bel', file: require('../../assets/sounds/bell.wav'), fileName: 'bell.wav' },
-  { id: 'siren', label: 'Sirene', file: require('../../assets/sounds/siren.wav'), fileName: 'siren.wav' },
+  { id: 'beep', label: 'Beep' },
+  { id: 'bell', label: 'Bel' },
+  { id: 'siren', label: 'Sirene' },
 ];
-
-export function getAlarmSound(id: AlarmSoundId): AlarmSoundOption {
-  return ALARM_SOUNDS.find((s) => s.id === id) ?? ALARM_SOUNDS[0];
-}
-
-/** Resolves the playable source for expo-audio: a bundled asset, or a picked file uri. */
-export function resolveAlarmSource(settings: Pick<AlarmSettings, 'soundId' | 'customSoundUri'>): number | { uri: string } {
-  if (settings.soundId === 'custom' && settings.customSoundUri) {
-    return { uri: settings.customSoundUri };
-  }
-  return getAlarmSound(settings.soundId).file;
-}

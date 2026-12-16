@@ -3,9 +3,8 @@ import * as SQLite from 'expo-sqlite';
 let dbPromise: Promise<SQLite.SQLiteDatabase> | null = null;
 
 const DEFAULT_UNITS: Array<{ name: string; category: string; hourlyRate: number }> = [
-  { name: 'PS1', category: 'PS', hourlyRate: 5000 },
-  { name: 'PS2', category: 'PS', hourlyRate: 5000 },
   { name: 'HP1', category: 'HP', hourlyRate: 3000 },
+  { name: 'HP2', category: 'HP', hourlyRate: 3000 },
   { name: 'PC1', category: 'PC', hourlyRate: 4000 },
   { name: 'PC2', category: 'PC', hourlyRate: 4000 },
 ];
@@ -20,6 +19,25 @@ async function ensureColumn(
   if (!columns.some((c) => c.name === column)) {
     await db.execAsync(`ALTER TABLE ${table} ADD COLUMN ${ddl}`);
   }
+}
+
+let transactionQueue: Promise<unknown> = Promise.resolve();
+
+/**
+ * Menjalankan beberapa penulisan sebagai satu kesatuan: gagal satu, batal semua. Diantrekan
+ * karena SQLite tidak mengizinkan transaksi bertumpuk pada satu koneksi.
+ */
+export function runTransaction<T>(task: (db: SQLite.SQLiteDatabase) => Promise<T>): Promise<T> {
+  const run = transactionQueue.then(async () => {
+    const db = await getDb();
+    let result!: T;
+    await db.withTransactionAsync(async () => {
+      result = await task(db);
+    });
+    return result;
+  });
+  transactionQueue = run.catch(() => {});
+  return run;
 }
 
 export function getDb(): Promise<SQLite.SQLiteDatabase> {
@@ -90,18 +108,34 @@ async function initDb(): Promise<SQLite.SQLiteDatabase> {
     'accumulated_minutes REAL NOT NULL DEFAULT 0'
   );
 
-  const row = await db.getFirstAsync<{ count: number }>('SELECT COUNT(*) as count FROM units');
-  if (!row || row.count === 0) {
-    for (const unit of DEFAULT_UNITS) {
-      await db.runAsync(
-        'INSERT INTO units (name, category, hourly_rate, status, created_at) VALUES (?, ?, ?, ?, ?)',
-        unit.name,
-        unit.category,
-        unit.hourlyRate,
-        'idle',
-        Date.now()
-      );
+  // Sewa yang dibuat sekaligus untuk beberapa perangkat berbagi satu group_id.
+  await ensureColumn(db, 'rental_sessions', 'group_id', 'group_id INTEGER');
+
+  // Perangkat contoh hanya diisi sekali. Tanpa penanda ini, daftar yang sengaja
+  // dikosongkan pengguna akan terisi lagi setiap aplikasi dibuka.
+  const version = await db.getFirstAsync<{ user_version: number }>('PRAGMA user_version');
+  if (!version || version.user_version < 1) {
+    const row = await db.getFirstAsync<{ count: number }>('SELECT COUNT(*) as count FROM units');
+    if (!row || row.count === 0) {
+      for (const unit of DEFAULT_UNITS) {
+        await db.runAsync(
+          'INSERT INTO units (name, category, hourly_rate, status, created_at) VALUES (?, ?, ?, ?, ?)',
+          unit.name,
+          unit.category,
+          unit.hourlyRate,
+          'idle',
+          Date.now()
+        );
+      }
     }
+    await db.execAsync('PRAGMA user_version = 1');
+  }
+
+  if (!version || version.user_version < 2) {
+    await db.runAsync(
+      "DELETE FROM units WHERE category = 'PS' AND id NOT IN (SELECT DISTINCT unit_id FROM rental_sessions)"
+    );
+    await db.execAsync('PRAGMA user_version = 2');
   }
 
   return db;

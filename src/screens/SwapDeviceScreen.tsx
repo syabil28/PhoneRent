@@ -5,8 +5,6 @@ import { Alert, FlatList, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { getSession, swapDevice } from '../db/sessions.repo';
 import { getUnit, listUnits } from '../db/units.repo';
-import { scheduleSessionAlarm } from '../notifications/notifications';
-import { getAlarmSettings } from '../settings/alarmSettings';
 import { remainingMinutes, sessionElapsedMinutes, swapDeviceMinutes } from '../utils/billing';
 import { formatDuration, formatRupiah } from '../utils/format';
 import { colors } from '../theme/colors';
@@ -70,11 +68,6 @@ export default function SwapDeviceScreen({ route, navigation }: Props) {
             setBusy(true);
             try {
               await swapDevice(session.id, target.id);
-              if (session.status === 'active') {
-                const settings = await getAlarmSettings();
-                const refreshed = await getSession(session.id);
-                if (refreshed) await scheduleSessionAlarm(refreshed, target.name, settings);
-              }
               navigation.goBack();
             } catch (e) {
               Alert.alert('Gagal mengganti perangkat', String((e as Error).message ?? e));

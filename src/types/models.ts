@@ -1,4 +1,4 @@
-export type UnitCategory = 'PS' | 'HP' | 'PC';
+export type UnitCategory = 'HP' | 'PC';
 export type UnitStatus = 'idle' | 'active';
 export type InputMode = 'duration' | 'nominal';
 export type SessionStatus = 'booked' | 'active' | 'paused' | 'completed' | 'cancelled';
@@ -27,6 +27,8 @@ export interface RentalSession {
   endTime: number | null;
   totalCost: number | null;
   status: SessionStatus;
+  /** Sama untuk sewa yang dibuat sekaligus bagi beberapa perangkat. */
+  groupId: number | null;
 }
 
 export interface Extension {

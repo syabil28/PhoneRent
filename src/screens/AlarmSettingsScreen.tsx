@@ -2,20 +2,17 @@ import { useEffect, useState } from 'react';
 import * as DocumentPicker from 'expo-document-picker';
 import { File, Paths } from 'expo-file-system';
 import Slider from '@react-native-community/slider';
-import { Alert, Linking, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Alert, AppState, Linking, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { ALARM_SOUNDS } from '../audio/alarmSounds';
-import { previewAlarm } from '../audio/alarmManager';
 import { getAlarmSettings, setAlarmSettings, DEFAULT_ALARM_SETTINGS } from '../settings/alarmSettings';
 import type { AlarmSettings, AlarmSoundId } from '../settings/alarmSettings';
 import {
-  getNotificationPermissionGranted,
-  rescheduleAlarms,
+  getAlarmStatus,
+  previewAlarm,
+  requestNotificationPermission,
   scheduleTestAlarm,
-  setupNotifications,
-} from '../notifications/notifications';
-import { listActiveSessions } from '../db/sessions.repo';
-import { listUnits } from '../db/units.repo';
+} from '../alarm/alarmScheduler';
 import { useAlarms } from '../context/AlarmContext';
 import { colors } from '../theme/colors';
 import AppPressable from '../components/AppPressable';
@@ -24,19 +21,24 @@ import ScreenState from '../components/ScreenState';
 export default function AlarmSettingsScreen() {
   const [settings, setSettings] = useState<AlarmSettings>(DEFAULT_ALARM_SETTINGS);
   const [saving, setSaving] = useState(false);
-  const [permissionGranted, setPermissionGranted] = useState<boolean | null>(null);
+  const [status, setStatus] = useState(getAlarmStatus);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(false);
-  const { reloadSettings } = useAlarms();
+  const { resync } = useAlarms();
 
   useEffect(() => {
-    Promise.all([getAlarmSettings(), getNotificationPermissionGranted()])
-      .then(([savedSettings, permission]) => {
-        setSettings(savedSettings);
-        setPermissionGranted(permission);
-      })
+    getAlarmSettings()
+      .then(setSettings)
       .catch(() => setLoadError(true))
       .finally(() => setLoading(false));
+  }, []);
+
+  // Izin dan volume bisa diubah di pengaturan HP, jadi dibaca ulang saat kembali.
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state === 'active') setStatus(getAlarmStatus());
+    });
+    return () => sub.remove();
   }, []);
 
   async function persist(next: AlarmSettings) {
@@ -44,11 +46,7 @@ export default function AlarmSettingsScreen() {
     setSaving(true);
     try {
       await setAlarmSettings(next);
-      reloadSettings();
-
-      const [sessions, units] = await Promise.all([listActiveSessions(), listUnits()]);
-      const unitNameById = Object.fromEntries(units.map((u) => [u.id, u.name]));
-      await rescheduleAlarms(sessions, unitNameById, next);
+      resync();
     } catch (e) {
       Alert.alert('Pengaturan tidak tersimpan', String((e as Error).message ?? e));
     } finally {
@@ -73,6 +71,12 @@ export default function AlarmSettingsScreen() {
     try {
       const dest = new File(Paths.document, `alarm-custom-${Date.now()}`);
       await new File(picked.uri).copy(dest);
+      // File nada lama tidak dipakai lagi.
+      if (settings.customSoundUri) {
+        try {
+          new File(settings.customSoundUri).delete();
+        } catch {}
+      }
       const next: AlarmSettings = {
         ...settings,
         soundId: 'custom',
@@ -87,13 +91,16 @@ export default function AlarmSettingsScreen() {
   }
 
   async function handleRequestPermission() {
-    await setupNotifications();
-    setPermissionGranted(await getNotificationPermissionGranted());
+    await requestNotificationPermission();
+    const next = getAlarmStatus();
+    setStatus(next);
+    // Setelah ditolak dua kali, Android tidak menampilkan dialog lagi.
+    if (!next.notificationsEnabled) Linking.openSettings();
   }
 
-  async function handleTestAlarm() {
-    await scheduleTestAlarm(settings);
-    Alert.alert('Tes terjadwal', 'Tutup atau minimalkan aplikasi. Notifikasi akan muncul dalam 5 detik.');
+  function handleTestAlarm() {
+    scheduleTestAlarm(settings, 15);
+    Alert.alert('Tes terjadwal', 'Tutup aplikasi atau kunci layar. Alarm akan berbunyi dalam 15 detik.');
   }
 
   if (loading) {
@@ -118,10 +125,24 @@ export default function AlarmSettingsScreen() {
   return (
     <SafeAreaView style={styles.container} edges={['bottom', 'left', 'right']}>
       <ScrollView contentContainerStyle={styles.content}>
-        {permissionGranted === false && (
+        {status.alarmVolume === 0 && (
+          <View style={styles.permissionWarning}>
+            <Text style={styles.permissionWarningTitle}>Volume alarm HP nol</Text>
+            <Text style={styles.permissionWarningText}>Naikkan volume Alarm di pengaturan suara HP.</Text>
+          </View>
+        )}
+
+        {!status.exactAllowed && (
+          <AppPressable style={styles.permissionWarning} onPress={() => Linking.openSettings()}>
+            <Text style={styles.permissionWarningTitle}>Alarm tepat waktu belum diizinkan</Text>
+            <Text style={styles.permissionWarningText}>Izinkan "Alarm dan pengingat" di pengaturan aplikasi.</Text>
+          </AppPressable>
+        )}
+
+        {!status.notificationsEnabled && (
           <AppPressable style={styles.permissionWarning} onPress={handleRequestPermission}>
             <Text style={styles.permissionWarningTitle}>Notifikasi belum aktif</Text>
-            <Text style={styles.permissionWarningText}>Aktifkan izin agar alarm tetap terdengar saat aplikasi ditutup.</Text>
+            <Text style={styles.permissionWarningText}>Aktifkan izin agar tombol Matikan muncul saat aplikasi ditutup.</Text>
           </AppPressable>
         )}
 
@@ -176,7 +197,7 @@ export default function AlarmSettingsScreen() {
         />
 
         <AppPressable style={styles.testButton} onPress={handleTestAlarm} disabled={saving}>
-          <Text style={styles.testButtonText}>Tes Notifikasi Latar Belakang (5 detik)</Text>
+          <Text style={styles.testButtonText}>Tes Alarm Latar Belakang (15 detik)</Text>
         </AppPressable>
 
         <AppPressable style={styles.testButton} onPress={() => Linking.openSettings()} disabled={saving}>
@@ -184,9 +205,8 @@ export default function AlarmSettingsScreen() {
         </AppPressable>
 
         <Text style={styles.hint}>
-          Selama ada sewa berjalan atau dijeda, notifikasi PhoneRent aktif menjaga alarm tetap dipantau di
-          latar belakang. Notifikasi Android dibuat tanpa bunyi supaya tidak mendahului alarm — semua suara
-          datang dari nada alarm yang dipilih di atas.
+          Alarm berbunyi memakai nada dan persentase volume di atas, baik aplikasi terbuka maupun tertutup.
+          Kerasnya mengikuti volume Alarm HP. Ketuk Matikan untuk menghentikannya.
         </Text>
         <Text style={styles.hint}>
           Kalau alarm pernah tidak berbunyi, buka Pengaturan Aplikasi lalu izinkan aplikasi berjalan di latar
