@@ -19,31 +19,21 @@ import type { Extension, RentalSession, Unit } from '../types/models';
 import AppPressable from '../components/AppPressable';
 import ScreenState from '../components/ScreenState';
 import RenameModal from '../components/RenameModal';
+import DateRangeCalendarModal, { formatShortDate } from '../components/DateRangeCalendarModal';
 
 type SubTab = 'income' | 'history';
-type Period = 'harian' | 'mingguan' | 'bulanan';
+type Period = 'today' | 'custom';
 
-const PERIODS: { key: Period; label: string }[] = [
-  { key: 'harian', label: 'Harian' },
-  { key: 'mingguan', label: 'Mingguan' },
-  { key: 'bulanan', label: 'Bulanan' },
-];
+function startOfToday(): Date {
+  const d = new Date();
+  d.setHours(0, 0, 0, 0);
+  return d;
+}
 
-function periodStart(period: Period): number {
-  const now = new Date();
-  if (period === 'harian') {
-    const d = new Date(now);
-    d.setHours(0, 0, 0, 0);
-    return d.getTime();
-  }
-  if (period === 'mingguan') {
-    const d = new Date(now);
-    const diffToMonday = (d.getDay() + 6) % 7;
-    d.setDate(d.getDate() - diffToMonday);
-    d.setHours(0, 0, 0, 0);
-    return d.getTime();
-  }
-  return new Date(now.getFullYear(), now.getMonth(), 1).getTime();
+function endOfToday(): Date {
+  const d = new Date();
+  d.setHours(23, 59, 59, 999);
+  return d;
 }
 
 const STATUS_LABEL: Record<string, string> = {
@@ -59,7 +49,11 @@ type Entry =
 
 export default function FinanceScreen() {
   const [subTab, setSubTab] = useState<SubTab>('income');
-  const [period, setPeriod] = useState<Period>('harian');
+  const [period, setPeriod] = useState<Period>('today');
+  const [customStart, setCustomStart] = useState<Date>(() => startOfToday());
+  const [customEnd, setCustomEnd] = useState<Date>(() => endOfToday());
+  const [calendarOpen, setCalendarOpen] = useState(false);
+
   const [incomeSessions, setIncomeSessions] = useState<RentalSession[]>([]);
   const [incomeExtensions, setIncomeExtensions] = useState<Extension[]>([]);
   const [completedSessions, setCompletedSessions] = useState<RentalSession[]>([]);
@@ -73,10 +67,11 @@ export default function FinanceScreen() {
 
   const load = useCallback(async () => {
     try {
-      const since = periodStart(period);
+      const since = period === 'today' ? startOfToday().getTime() : customStart.getTime();
+      const until = period === 'today' ? endOfToday().getTime() : customEnd.getTime();
       const [income, periodExts, completed, exts, totals, units, totalCompleted] = await Promise.all([
-        listIncomeSessions(since),
-        listExtensions(since),
+        listIncomeSessions(since, until),
+        listExtensions(since, 200, until),
         listCompletedSessions(),
         listExtensions(),
         getExtensionTotalsBySession(),
@@ -96,7 +91,7 @@ export default function FinanceScreen() {
     } finally {
       setLoading(false);
     }
-  }, [period]);
+  }, [period, customStart, customEnd]);
 
   useFocusEffect(
     useCallback(() => {
@@ -171,6 +166,18 @@ export default function FinanceScreen() {
   const totalIncome = incomeEntries.reduce((sum, e) => sum + e.amount, 0);
   const activeEntries = subTab === 'income' ? incomeEntries : historyEntries;
 
+  const sameCustomDay =
+    customStart.getFullYear() === customEnd.getFullYear() &&
+    customStart.getMonth() === customEnd.getMonth() &&
+    customStart.getDate() === customEnd.getDate();
+
+  const rangeLabel =
+    period === 'today'
+      ? 'Hari ini'
+      : sameCustomDay
+        ? formatShortDate(customStart)
+        : `${formatShortDate(customStart)} – ${formatShortDate(customEnd)}`;
+
   return (
     <SafeAreaView style={styles.container} edges={['top', 'left', 'right']}>
       <View style={styles.headerRow}>
@@ -203,22 +210,37 @@ export default function FinanceScreen() {
       {subTab === 'income' ? (
         <>
           <View style={styles.periodRow}>
-            {PERIODS.map((p) => (
-              <AppPressable
-                key={p.key}
-                style={[styles.periodTab, period === p.key && styles.periodTabActive]}
-                onPress={() => setPeriod(p.key)}
-                accessibilityRole="tab"
-                accessibilityState={{ selected: period === p.key }}
-              >
-                <Text style={[styles.periodText, period === p.key && styles.periodTextActive]}>{p.label}</Text>
-              </AppPressable>
-            ))}
+            <AppPressable
+              style={[styles.periodTab, period === 'today' && styles.periodTabActive]}
+              onPress={() => setPeriod('today')}
+              accessibilityRole="tab"
+              accessibilityState={{ selected: period === 'today' }}
+            >
+              <Text style={[styles.periodText, period === 'today' && styles.periodTextActive]}>Hari ini</Text>
+            </AppPressable>
+            <AppPressable
+              style={[styles.periodTab, period === 'custom' && styles.periodTabActive]}
+              onPress={() => {
+                setPeriod('custom');
+                setCalendarOpen(true);
+              }}
+              accessibilityRole="tab"
+              accessibilityState={{ selected: period === 'custom' }}
+            >
+              <Text style={[styles.periodText, period === 'custom' && styles.periodTextActive]}>Custom</Text>
+            </AppPressable>
           </View>
+
+          {period === 'custom' ? (
+            <AppPressable style={styles.rangeBar} onPress={() => setCalendarOpen(true)}>
+              <Text style={styles.rangeBarText}>{rangeLabel}</Text>
+              <Text style={styles.rangeBarAction}>Ubah tanggal</Text>
+            </AppPressable>
+          ) : null}
 
           {!loadError ? (
             <View style={styles.totalBox}>
-              <Text style={styles.totalLabel}>Total pemasukan ({period})</Text>
+              <Text style={styles.totalLabel}>Total pemasukan ({rangeLabel})</Text>
               <Text style={styles.totalValue}>{loading ? '...' : formatRupiah(totalIncome)}</Text>
               <Text style={styles.totalCount}>
                 {loading ? 'Menghitung transaksi' : `${incomeEntries.length} transaksi tercatat`}
@@ -238,7 +260,7 @@ export default function FinanceScreen() {
           ) : loadError ? (
             <ScreenState title="Transaksi tidak dapat dimuat" actionLabel="Coba lagi" onAction={load} />
           ) : subTab === 'income' ? (
-            <ScreenState title="Belum ada uang masuk" message="Transaksi untuk periode ini akan muncul di sini." />
+            <ScreenState title="Belum ada uang masuk" message="Transaksi untuk rentang tanggal ini akan muncul di sini." />
           ) : (
             <ScreenState title="Belum ada riwayat" message="Sewa yang sudah selesai akan tersimpan di sini." />
           )
@@ -299,6 +321,19 @@ export default function FinanceScreen() {
         }}
       />
 
+      <DateRangeCalendarModal
+        visible={calendarOpen}
+        startDate={customStart}
+        endDate={customEnd}
+        onClose={() => setCalendarOpen(false)}
+        onApply={(start, end) => {
+          setCustomStart(start);
+          setCustomEnd(end);
+          setPeriod('custom');
+          setCalendarOpen(false);
+        }}
+      />
+
       <RenameModal session={renaming} onClose={() => setRenaming(null)} />
     </SafeAreaView>
   );
@@ -356,7 +391,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     gap: 8,
     paddingHorizontal: 16,
-    marginBottom: 12,
+    marginBottom: 10,
     width: '100%',
     maxWidth: 720,
     alignSelf: 'center',
@@ -374,6 +409,23 @@ const styles = StyleSheet.create({
   periodTabActive: { backgroundColor: colors.text, borderColor: colors.text },
   periodText: { color: colors.textDim, fontSize: 13, fontWeight: '700' },
   periodTextActive: { color: colors.onPrimary, fontWeight: '800' },
+  rangeBar: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 10,
+    backgroundColor: colors.primaryBg,
+    borderWidth: 1,
+    borderColor: colors.primary,
+    borderRadius: 12,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    width: '92%',
+    maxWidth: 688,
+    alignSelf: 'center',
+  },
+  rangeBarText: { color: colors.text, fontSize: 13, fontWeight: '700' },
+  rangeBarAction: { color: colors.primary, fontSize: 12, fontWeight: '800' },
   totalBox: {
     marginBottom: 14,
     backgroundColor: colors.surface,

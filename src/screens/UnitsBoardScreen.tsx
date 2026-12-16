@@ -25,7 +25,7 @@ import ScreenState from '../components/ScreenState';
 import SessionActionSheet from '../components/SessionActionSheet';
 import RenameModal from '../components/RenameModal';
 
-const FILTERS: ('Semua' | UnitCategory)[] = ['Semua', 'PS', 'HP', 'PC'];
+const FILTERS: ('Semua' | UnitCategory)[] = ['Semua', 'HP', 'PC'];
 
 export default function UnitsBoardScreen() {
   const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();

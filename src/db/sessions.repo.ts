@@ -397,12 +397,22 @@ export async function deleteAllCompletedSessions(): Promise<void> {
 }
 
 // Uang masuk dihitung sejak dibayar di awal (booking atau mulai sewa), bukan hanya saat Selesai.
-export async function listIncomeSessions(sinceStartTime: number): Promise<RentalSession[]> {
+export async function listIncomeSessions(
+  sinceStartTime: number,
+  untilStartTime?: number
+): Promise<RentalSession[]> {
   const db = await getDb();
-  const rows = await db.getAllAsync<SessionRow>(
-    "SELECT * FROM rental_sessions WHERE status IN ('booked', 'active', 'paused', 'completed') AND start_time >= ? ORDER BY start_time DESC",
-    sinceStartTime
-  );
+  const rows =
+    untilStartTime == null
+      ? await db.getAllAsync<SessionRow>(
+          "SELECT * FROM rental_sessions WHERE status IN ('booked', 'active', 'paused', 'completed') AND start_time >= ? ORDER BY start_time DESC",
+          sinceStartTime
+        )
+      : await db.getAllAsync<SessionRow>(
+          "SELECT * FROM rental_sessions WHERE status IN ('booked', 'active', 'paused', 'completed') AND start_time >= ? AND start_time <= ? ORDER BY start_time DESC",
+          sinceStartTime,
+          untilStartTime
+        );
   return rows.map(mapRow);
 }
 
@@ -428,15 +438,25 @@ function mapExtension(row: ExtensionRow): Extension {
   };
 }
 
-export async function listExtensions(sinceCreatedAt?: number, limit = 200): Promise<Extension[]> {
+export async function listExtensions(
+  sinceCreatedAt?: number,
+  limit = 200,
+  untilCreatedAt?: number
+): Promise<Extension[]> {
   const db = await getDb();
   const rows =
     sinceCreatedAt == null
       ? await db.getAllAsync<ExtensionRow>('SELECT * FROM extensions ORDER BY created_at DESC LIMIT ?', limit)
-      : await db.getAllAsync<ExtensionRow>(
-          'SELECT * FROM extensions WHERE created_at >= ? ORDER BY created_at DESC',
-          sinceCreatedAt
-        );
+      : untilCreatedAt == null
+        ? await db.getAllAsync<ExtensionRow>(
+            'SELECT * FROM extensions WHERE created_at >= ? ORDER BY created_at DESC',
+            sinceCreatedAt
+          )
+        : await db.getAllAsync<ExtensionRow>(
+            'SELECT * FROM extensions WHERE created_at >= ? AND created_at <= ? ORDER BY created_at DESC',
+            sinceCreatedAt,
+            untilCreatedAt
+          );
   return rows.map(mapExtension);
 }
 

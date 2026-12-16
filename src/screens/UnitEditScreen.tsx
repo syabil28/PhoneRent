@@ -11,7 +11,7 @@ import ScreenState from '../components/ScreenState';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'UnitEdit'>;
 
-const CATEGORIES: UnitCategory[] = ['PS', 'HP', 'PC'];
+const CATEGORIES: UnitCategory[] = ['HP', 'PC'];
 
 export default function UnitEditScreen({ route, navigation }: Props) {
   const { unitId } = route.params;
@@ -19,7 +19,7 @@ export default function UnitEditScreen({ route, navigation }: Props) {
 
   const [existing, setExisting] = useState<Unit | null>(null);
   const [name, setName] = useState('');
-  const [category, setCategory] = useState<UnitCategory>('PS');
+  const [category, setCategory] = useState<UnitCategory>('HP');
   const [rateText, setRateText] = useState('');
   const [saving, setSaving] = useState(false);
   const [loading, setLoading] = useState(!isNew);
@@ -39,7 +39,7 @@ export default function UnitEditScreen({ route, navigation }: Props) {
         }
         setExisting(u);
         setName(u.name);
-        setCategory(u.category);
+        setCategory(u.category === 'PC' ? 'PC' : 'HP');
         setRateText(String(u.hourlyRate));
       })
       .catch(() => setLoadError(true))
@@ -130,7 +130,7 @@ export default function UnitEditScreen({ route, navigation }: Props) {
           value={name}
           onChangeText={setName}
           onBlur={() => setNameTouched(true)}
-          placeholder="Contoh: PS 3"
+          placeholder="Contoh: HP 3"
           placeholderTextColor={colors.textDim}
           accessibilityLabel="Nama perangkat"
           editable={!saving}

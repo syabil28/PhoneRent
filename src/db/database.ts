@@ -3,9 +3,8 @@ import * as SQLite from 'expo-sqlite';
 let dbPromise: Promise<SQLite.SQLiteDatabase> | null = null;
 
 const DEFAULT_UNITS: Array<{ name: string; category: string; hourlyRate: number }> = [
-  { name: 'PS1', category: 'PS', hourlyRate: 5000 },
-  { name: 'PS2', category: 'PS', hourlyRate: 5000 },
   { name: 'HP1', category: 'HP', hourlyRate: 3000 },
+  { name: 'HP2', category: 'HP', hourlyRate: 3000 },
   { name: 'PC1', category: 'PC', hourlyRate: 4000 },
   { name: 'PC2', category: 'PC', hourlyRate: 4000 },
 ];
@@ -130,6 +129,13 @@ async function initDb(): Promise<SQLite.SQLiteDatabase> {
       }
     }
     await db.execAsync('PRAGMA user_version = 1');
+  }
+
+  if (!version || version.user_version < 2) {
+    await db.runAsync(
+      "DELETE FROM units WHERE category = 'PS' AND id NOT IN (SELECT DISTINCT unit_id FROM rental_sessions)"
+    );
+    await db.execAsync('PRAGMA user_version = 2');
   }
 
   return db;

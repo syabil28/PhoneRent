@@ -1,4 +1,4 @@
-export type UnitCategory = 'PS' | 'HP' | 'PC';
+export type UnitCategory = 'HP' | 'PC';
 export type UnitStatus = 'idle' | 'active';
 export type InputMode = 'duration' | 'nominal';
 export type SessionStatus = 'booked' | 'active' | 'paused' | 'completed' | 'cancelled';

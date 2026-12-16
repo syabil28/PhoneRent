@@ -16,7 +16,7 @@ import type { InputMode, Unit, UnitCategory } from '../types/models';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'StartRental'>;
 
-const FILTERS: ('Semua' | UnitCategory)[] = ['Semua', 'PS', 'HP', 'PC'];
+const FILTERS: ('Semua' | UnitCategory)[] = ['Semua', 'HP', 'PC'];
 
 export default function StartRentalScreen({ route, navigation }: Props) {
   const initialUnitId = route.params?.unitId;

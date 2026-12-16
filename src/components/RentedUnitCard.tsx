@@ -6,22 +6,38 @@ import { formatTimeOfDay } from '../utils/format';
 import { colors } from '../theme/colors';
 import CountdownTimer from './CountdownTimer';
 import AppPressable from './AppPressable';
-import { DotsIcon } from './AppIcons';
+import { CheckSquareIcon, ClockPlusIcon, EditIcon, PauseIcon, SwapIcon } from './AppIcons';
 
 interface RentedUnitCardProps {
   unit: Unit;
   session: RentalSession;
+  onPause: () => Promise<void>;
   onFinish: () => Promise<void>;
   onExtend: () => void;
-  onOpenMenu: () => void;
+  onSwap: () => void;
+  onRename: () => void;
   groupSize: number;
 }
 
-function RentedUnitCard({ unit, session, onFinish, onExtend, onOpenMenu, groupSize }: RentedUnitCardProps) {
+function RentedUnitCard({
+  unit,
+  session,
+  onPause,
+  onFinish,
+  onExtend,
+  onSwap,
+  onRename,
+  groupSize,
+}: RentedUnitCardProps) {
   const [busy, setBusy] = useState(false);
   const now = Date.now();
   const endTime = estimatedEndTime(session, now);
   const isOvertime = remainingMinutes(session, now) <= 0;
+
+  function handlePause() {
+    setBusy(true);
+    onPause().finally(() => setBusy(false));
+  }
 
   function handleFinish() {
     Alert.alert('Selesaikan sewa?', `Sesi ${unit.name} atas nama ${session.customerName} akan ditutup.`, [
@@ -39,12 +55,7 @@ function RentedUnitCard({ unit, session, onFinish, onExtend, onOpenMenu, groupSi
 
   return (
     <View style={[styles.card, isOvertime && styles.cardOvertime]}>
-      <AppPressable
-        style={styles.topTapArea}
-        onPress={onOpenMenu}
-        disabled={busy}
-        accessibilityLabel={`Kelola sesi ${session.customerName} di ${unit.name}`}
-      >
+      <View style={styles.topRow}>
         <View style={styles.copyCol}>
           <View style={styles.titleRow}>
             <Text style={styles.customerName} numberOfLines={1}>
@@ -55,36 +66,69 @@ function RentedUnitCard({ unit, session, onFinish, onExtend, onOpenMenu, groupSi
             </View>
             {groupSize > 1 ? (
               <View style={styles.groupBadge}>
-                <Text style={styles.groupBadgeText}>Grup · {groupSize} unit</Text>
+                <Text style={styles.groupBadgeText}>Grup · {groupSize}</Text>
               </View>
             ) : null}
           </View>
           <Text style={styles.endLabel}>
-            {unit.category} · Estimasi selesai {formatTimeOfDay(endTime)}
+            {unit.category} · Selesai {formatTimeOfDay(endTime)}
           </Text>
         </View>
 
         <CountdownTimer session={session} style={styles.countdown} overtimeStyle={styles.countdownOvertime} />
-      </AppPressable>
+      </View>
 
-      <View style={styles.actions}>
-        <AppPressable style={styles.extendButton} onPress={onExtend} disabled={busy}>
-          <Text style={styles.extendText}>+ Durasi</Text>
-        </AppPressable>
+      <View style={styles.iconActions}>
         <AppPressable
-          style={[styles.finishButton, isOvertime && styles.finishButtonOvertime]}
+          style={styles.iconBtn}
+          onPress={onExtend}
+          disabled={busy}
+          accessibilityLabel={`Tambah durasi ${session.customerName}`}
+        >
+          <ClockPlusIcon color={colors.primary} size={19} />
+          <Text style={[styles.iconLabel, styles.iconLabelPrimary]}>Durasi</Text>
+        </AppPressable>
+
+        <AppPressable
+          style={[styles.iconBtn, styles.iconBtnWarning]}
+          onPress={handlePause}
+          disabled={busy}
+          accessibilityLabel={`Jeda ${session.customerName}`}
+        >
+          <PauseIcon color={colors.warning} size={19} />
+          <Text style={[styles.iconLabel, styles.iconLabelWarning]}>Jeda</Text>
+        </AppPressable>
+
+        <AppPressable
+          style={styles.iconBtn}
+          onPress={onSwap}
+          disabled={busy}
+          accessibilityLabel={`Ganti unit ${unit.name}`}
+        >
+          <SwapIcon color={colors.active} size={19} />
+          <Text style={[styles.iconLabel, styles.iconLabelActive]}>Ganti</Text>
+        </AppPressable>
+
+        <AppPressable
+          style={styles.iconBtn}
+          onPress={onRename}
+          disabled={busy}
+          accessibilityLabel={`Ubah nama ${session.customerName}`}
+        >
+          <EditIcon color={colors.text} size={19} />
+          <Text style={styles.iconLabel}>Nama</Text>
+        </AppPressable>
+
+        <AppPressable
+          style={[styles.iconBtn, isOvertime ? styles.iconBtnDangerSolid : styles.iconBtnDanger]}
           onPress={handleFinish}
           disabled={busy}
+          accessibilityLabel={`Selesaikan sewa ${unit.name}`}
         >
-          <Text style={[styles.finishText, isOvertime && styles.finishTextOvertime]}>Selesai</Text>
-        </AppPressable>
-        <AppPressable
-          style={styles.menuButton}
-          onPress={onOpenMenu}
-          disabled={busy}
-          accessibilityLabel={`Aksi lainnya untuk ${session.customerName}`}
-        >
-          <DotsIcon color={colors.textDim} size={18} />
+          <CheckSquareIcon color={isOvertime ? colors.onPrimary : colors.danger} size={19} />
+          <Text style={[styles.iconLabel, isOvertime ? styles.iconLabelOnDanger : styles.iconLabelDanger]}>
+            Selesai
+          </Text>
         </AppPressable>
       </View>
     </View>
@@ -106,7 +150,7 @@ const styles = StyleSheet.create({
     borderColor: colors.danger,
     backgroundColor: colors.dangerSurface,
   },
-  topTapArea: {
+  topRow: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'flex-start',
@@ -163,56 +207,54 @@ const styles = StyleSheet.create({
   countdownOvertime: {
     color: colors.danger,
   },
-  actions: {
+  iconActions: {
     flexDirection: 'row',
-    gap: 8,
+    gap: 6,
     marginTop: 12,
   },
-  extendButton: {
+  iconBtn: {
     flex: 1,
+    minHeight: 52,
+    borderRadius: 10,
     backgroundColor: colors.surfaceAlt,
     borderWidth: 1,
     borderColor: colors.borderSubtle,
-    borderRadius: 10,
-    minHeight: 44,
     alignItems: 'center',
     justifyContent: 'center',
+    paddingVertical: 6,
+    gap: 3,
   },
-  extendText: {
-    color: colors.text,
-    fontSize: 14,
-    fontWeight: '700',
+  iconBtnWarning: {
+    backgroundColor: colors.warningSurface,
+    borderColor: colors.warningBg,
   },
-  finishButton: {
-    flex: 1,
-    backgroundColor: colors.surfaceAlt,
-    borderWidth: 1,
-    borderColor: colors.danger,
-    borderRadius: 10,
-    minHeight: 44,
-    alignItems: 'center',
-    justifyContent: 'center',
+  iconBtnDanger: {
+    backgroundColor: colors.dangerSurface,
+    borderColor: colors.dangerBg,
   },
-  finishButtonOvertime: {
+  iconBtnDangerSolid: {
     backgroundColor: colors.danger,
+    borderColor: colors.danger,
   },
-  finishText: {
-    color: colors.danger,
-    fontSize: 14,
+  iconLabel: {
+    fontSize: 11,
     fontWeight: '700',
+    color: colors.textDim,
   },
-  finishTextOvertime: {
+  iconLabelPrimary: {
+    color: colors.primary,
+  },
+  iconLabelWarning: {
+    color: colors.warning,
+  },
+  iconLabelActive: {
+    color: colors.active,
+  },
+  iconLabelDanger: {
+    color: colors.danger,
+  },
+  iconLabelOnDanger: {
     color: colors.onPrimary,
     fontWeight: '800',
-  },
-  menuButton: {
-    width: 44,
-    minHeight: 44,
-    backgroundColor: colors.surfaceAlt,
-    borderWidth: 1,
-    borderColor: colors.borderSubtle,
-    borderRadius: 10,
-    alignItems: 'center',
-    justifyContent: 'center',
   },
 });

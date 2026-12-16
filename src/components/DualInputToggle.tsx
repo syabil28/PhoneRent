@@ -14,11 +14,12 @@ interface DualInputToggleProps {
 }
 
 const DURATION_PRESETS = [
-  { label: '30 mnt', minutes: 30 },
-  { label: '1 jam', minutes: 60 },
-  { label: '2 jam', minutes: 120 },
-  { label: '3 jam', minutes: 180 },
-  { label: '5 jam', minutes: 300 },
+  { label: '1 Jam', minutes: 60 },
+  { label: '2 Jam', minutes: 120 },
+  { label: '3 Jam', minutes: 180 },
+  { label: '4 Jam', minutes: 240 },
+  { label: '5 Jam', minutes: 300 },
+  { label: '6 Jam', minutes: 360 },
 ];
 
 const NOMINAL_PRESETS = [1000, 2000, 3000, 4000, 5000];
@@ -35,11 +36,9 @@ export default function DualInputToggle({ hourlyRate, onChange, showDerived = tr
   const [mode, setMode] = useState<InputMode>('duration');
   const [h, setH] = useState('01');
   const [m, setM] = useState('00');
-  const [customDuration, setCustomDuration] = useState(false);
   const [amountText, setAmountText] = useState('0');
   const [customNominal, setCustomNominal] = useState(false);
 
-  const hourInputRef = useRef<TextInput>(null);
   const nominalInputRef = useRef<TextInput>(null);
 
   const minutes = (parseInt(h, 10) || 0) * 60 + (parseInt(m, 10) || 0);
@@ -80,21 +79,14 @@ export default function DualInputToggle({ hourlyRate, onChange, showDerived = tr
   }
 
   function applyDurationPreset(presetMinutes: number) {
-    setCustomDuration(false);
     syncTimeFromMinutes(presetMinutes);
     const amt = costFromDuration(hourlyRate, presetMinutes);
     setAmountText(String(amt));
     onChange('duration', presetMinutes, amt);
   }
 
-  function enableCustomDuration() {
-    setCustomDuration(true);
-    setTimeout(() => hourInputRef.current?.focus(), 20);
-  }
-
   function handleTimeChange(part: 'h' | 'm', text: string) {
     const clean = digits2(text);
-    setCustomDuration(true);
     if (part === 'h') setH(clean);
     else setM(clean);
     const hh = parseInt(part === 'h' ? clean : h, 10) || 0;
@@ -128,7 +120,6 @@ export default function DualInputToggle({ hourlyRate, onChange, showDerived = tr
     onChange('nominal', mins, amt);
   }
 
-  const isPresetDuration = !customDuration && DURATION_PRESETS.some((p) => p.minutes === minutes);
   const isPresetNominal = !customNominal && NOMINAL_PRESETS.includes(amount);
 
   return (
@@ -157,7 +148,7 @@ export default function DualInputToggle({ hourlyRate, onChange, showDerived = tr
           <Text style={styles.label}>Pilihan cepat</Text>
           <View style={styles.presetGrid}>
             {DURATION_PRESETS.map((p) => {
-              const active = !customDuration && minutes === p.minutes;
+              const active = minutes === p.minutes;
               return (
                 <AppPressable
                   key={p.minutes}
@@ -168,19 +159,12 @@ export default function DualInputToggle({ hourlyRate, onChange, showDerived = tr
                 </AppPressable>
               );
             })}
-            <AppPressable
-              style={[styles.presetChip, !isPresetDuration && styles.presetChipActive]}
-              onPress={enableCustomDuration}
-            >
-              <Text style={[styles.presetText, !isPresetDuration && styles.presetTextActive]}>Custom</Text>
-            </AppPressable>
           </View>
 
           <View style={styles.timeRow}>
             <View style={styles.timeField}>
               <Text style={styles.timeFieldLabel}>Jam</Text>
               <TextInput
-                ref={hourInputRef}
                 style={styles.timeInput}
                 keyboardType="number-pad"
                 value={h}

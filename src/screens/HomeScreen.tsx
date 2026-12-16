@@ -28,7 +28,7 @@ import { colors } from '../theme/colors';
 import type { RootStackParamList } from '../navigation/RootNavigator';
 import type { RentalSession, Unit, UnitCategory } from '../types/models';
 
-const FILTERS: ('Semua' | UnitCategory)[] = ['Semua', 'PS', 'HP', 'PC'];
+const FILTERS: ('Semua' | UnitCategory)[] = ['Semua', 'HP', 'PC'];
 
 type Row =
   | { kind: 'header'; key: string; title: string }
@@ -317,9 +317,11 @@ export default function HomeScreen() {
               <RentedUnitCard
                 unit={item.unit}
                 session={item.session}
+                onPause={() => handlePause(item.session)}
                 onFinish={() => handleFinish(item.session)}
                 onExtend={() => navigation.navigate('ExtendSession', { sessionId: item.session.id })}
-                onOpenMenu={() => setSelectedSession(item.session)}
+                onSwap={() => navigation.navigate('SwapDevice', { sessionId: item.session.id })}
+                onRename={() => setRenaming(item.session)}
                 groupSize={item.session.groupId != null ? (groupSizes[item.session.groupId] ?? 1) : 1}
               />
             );
